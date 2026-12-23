@@ -1,0 +1,14 @@
+[theme]
+primaryColor = "#6C4CF1"
+baseRadius = "large"
+
+[theme.light]
+backgroundColor = "#F8F9FD"
+textColor = "#0B1230"
+
+[theme.dark]
+backgroundColor = "#0E1117"
+textColor = "#F5F6FA"
+
+[client]
+toolbarMode = "viewer"

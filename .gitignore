@@ -1,0 +1,24 @@
+venv/
+users/
+profile.json
+__pycache__/
+
+venv/
+__pycache__/
+users/
+profile.json
+.streamlit/secrets.toml
+*.pdf
+*.deb
+app_backup.py
+app_before_clean.py
+
+# Private user data
+users/
+.env
+.env.*
+*.db
+__pycache__/
+.venv/
+venv/
+cf.deb

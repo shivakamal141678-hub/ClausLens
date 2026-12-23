@@ -1,0 +1,126 @@
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/web/pdf_viewer.css">
+<body style="margin:0;font-family:sans-serif;padding-bottom:160px">
+<button id="btn" style="margin-bottom:6px">Phrase: OFF</button>
+<div id="status">Loading page...</div>
+<div id="page" style="position:relative"><canvas></canvas><div class="textLayer"></div></div>
+<div id="pop" onclick="this.style.display='none'" style="display:none;position:absolute;z-index:10;max-width:240px;background:#222;color:#fff;padding:8px 12px;border-radius:8px;white-space:pre-wrap;cursor:pointer"></div>
+<script type="module">
+const $ = s => document.querySelector(s);
+const box = $("#page"), pop = $("#pop"), status = $("#status"), btn = $("#btn");
+const canvas = $("canvas"), layer = $(".textLayer");
+const touch = matchMedia("(pointer: coarse)").matches;
+let args = {}, shown = "", current = "", phrase = false, first = null;
+
+const send = (type, data) => parent.postMessage({isStreamlitMessage: true, type, ...data}, "*");
+const resize = () => send("streamlit:setFrameHeight", {height: document.body.scrollHeight + 20});
+const show = msg => { pop.textContent = msg; pop.style.display = "block"; resize(); };
+
+async function draw() {
+  status.textContent = "Loading page...";
+  resize();
+  const base = "https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/legacy/build/";
+  const pdfjs = await import(base + "pdf.min.mjs");
+  pdfjs.GlobalWorkerOptions.workerSrc = base + "pdf.worker.min.mjs";
+  const data = Uint8Array.from(atob(args.pdf), c => c.charCodeAt(0));
+  const page = await (await pdfjs.getDocument({data}).promise).getPage(args.page);
+  const scale = document.body.clientWidth / page.getViewport({scale: 1}).width;
+  const viewport = page.getViewport({scale}), dpr = Math.min(window.devicePixelRatio || 1, 2);
+  canvas.width = viewport.width * dpr;
+  canvas.height = viewport.height * dpr;
+  canvas.style.width = viewport.width + "px";
+  canvas.style.height = viewport.height + "px";
+  await page.render({canvasContext: canvas.getContext("2d"), viewport, transform: [dpr, 0, 0, dpr, 0, 0]}).promise;
+  layer.replaceChildren();
+  layer.style.setProperty("--scale-factor", scale);
+  await new pdfjs.TextLayer({textContentSource: await page.getTextContent(), container: layer, viewport}).render();
+  status.textContent = "";
+  resize();
+}
+
+function ask(word, r) {
+  if (!word || word.length > 300) return;
+  pop.style.left = Math.max(0, Math.min(r.left, innerWidth - 270)) + "px";
+  pop.style.top = r.bottom + scrollY + 6 + "px";
+  const t = layer.textContent, i = Math.max(0, t.indexOf(word));
+  current = word;
+  show(args.word === word ? args.meaning : "...");
+  send("streamlit:setComponentValue", {value: {word, sentence: t.slice(Math.max(0, i - 200), i + word.length + 200)}, dataType: "json"});
+}
+
+function wordAt(x, y) {
+  for (const span of layer.querySelectorAll("span")) {
+    const node = span.firstChild;
+    if (node?.nodeType !== 3) continue;
+    for (const m of node.textContent.matchAll(/[^\s.,;:!?()\[\]"“”]+/g)) {
+      const range = document.createRange();
+      range.setStart(node, m.index);
+      range.setEnd(node, m.index + m[0].length);
+      const r = range.getBoundingClientRect();
+      if (x >= r.left && x <= r.right && y >= r.top - 3 && y <= r.bottom + 3) return range;
+    }
+  }
+  return null;
+}
+
+pop.onclick = () => {
+  pop.style.display = "none";
+  current = "";
+  first = null;
+  resize();
+};
+
+function close(e) {
+  if (pop.style.display === "none" || first) return;
+  e.stopPropagation();
+  pop.style.display = "none";
+  current = "";
+  resize();
+}
+document.addEventListener(touch ? "click" : "mousedown", close, true);
+
+btn.onclick = () => {
+  phrase = !phrase;
+  first = null;
+  btn.textContent = "Phrase: " + (phrase ? "ON" : "OFF");
+};
+
+if (touch) {
+  layer.style.userSelect = layer.style.webkitUserSelect = "none";
+  layer.addEventListener("click", e => {
+    const range = wordAt(e.clientX, e.clientY);
+    if (!range) { pop.style.display = "none"; return; }
+    if (!phrase) return ask(range.toString(), range.getBoundingClientRect());
+    if (!first) {
+      first = range;
+      const r = range.getBoundingClientRect();
+      pop.style.left = "0px";
+      pop.style.top = r.bottom + scrollY + 6 + "px";
+      return show("Now tap the last word");
+    }
+    first.setEnd(range.endContainer, range.endOffset);
+    ask(first.toString().trim(), range.getBoundingClientRect());
+    first = null;
+  });
+} else {
+  btn.style.display = "none";
+  layer.addEventListener("mouseup", () => {
+    const sel = getSelection(), word = sel.toString().trim();
+    if (word) ask(word, sel.getRangeAt(0).getBoundingClientRect());
+    else pop.style.display = "none";
+  });
+}
+
+window.addEventListener("message", async e => {
+  if (e.data.type !== "streamlit:render") return;
+  args = e.data.args;
+  const id = args.page + args.pdf;
+  if (id !== shown) {
+    shown = id; current = ""; first = null; pop.style.display = "none";
+    try { await draw(); }
+    catch (err) { status.textContent = "Error: " + err.message; resize(); }
+  }
+  if (current && args.word === current) show(args.meaning);
+});
+send("streamlit:componentReady", {apiVersion: 1});
+</script>
+</body>
