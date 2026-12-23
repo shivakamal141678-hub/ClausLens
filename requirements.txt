@@ -3,3 +3,5 @@ google-genai
 pillow
 fpdf2
 uharfbuzz
+pymupdf
+pypdf
