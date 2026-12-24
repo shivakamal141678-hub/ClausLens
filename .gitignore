@@ -22,3 +22,5 @@ __pycache__/
 .venv/
 venv/
 cf.deb
+.streamlit/secrets.toml
+.streamlit/secrets.toml
