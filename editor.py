@@ -358,7 +358,14 @@ if f:
 
     W, H = ppage.rect.width, ppage.rect.height
     boxes = [[r.x0 / W, r.y0 / H, r.x1 / W, r.y1 / H] for r in rects]
-    png = ppage.get_pixmap(dpi=110).tobytes("png")
+
+    # Zoom controls the preview image resolution (100% to 300%).
+    zoom = st.slider("Preview zoom", 100, 300, 100, 25, key=f"preview_zoom_{pno}")
+    scale = 1.1 * zoom / 100
+    png = ppage.get_pixmap(
+        matrix=pymupdf.Matrix(scale, scale),
+        alpha=False
+    ).tobytes("png")
 
     edit = None
     if rects and new:
