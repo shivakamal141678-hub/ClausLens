@@ -6,34 +6,42 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 
 <style>
-* { box-sizing: border-box; }
+* {
+  box-sizing: border-box;
+}
 
-body {
+html, body {
   margin: 0;
+  padding: 0;
   font-family: sans-serif;
 }
 
 #wrap {
   position: relative;
   width: 100%;
-  overflow: hidden;
-  touch-action: none;
+  height: 75vh;
+  min-height: 350px;
+  overflow: auto;
   background: #eee;
+  touch-action: none;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: thin;
 }
 
 #stage {
   position: relative;
-  width: 100%;
-  transform-origin: 0 0;
-  will-change: transform;
+  transform-origin: top left;
+  flex-shrink: 0;
 }
 
 #img {
   width: 100%;
-  height: auto;
+  height: 100%;
   display: block;
   user-select: none;
   -webkit-user-drag: none;
+  pointer-events: none;
 }
 
 .box {
@@ -56,6 +64,7 @@ body {
   box-shadow: 0 2px 8px rgba(0,0,0,.4);
   line-height: 1;
   z-index: 5;
+  touch-action: manipulation;
 }
 
 #bar button {
@@ -66,6 +75,7 @@ body {
   background: #444;
   color: white;
   font-size: 18px;
+  cursor: pointer;
 }
 
 #bar span {
@@ -100,10 +110,11 @@ const img = document.getElementById("img");
 const wrap = document.getElementById("wrap");
 const stage = document.getElementById("stage");
 const bar = document.getElementById("bar");
+const boxes = document.getElementById("boxes");
 
 let zoom = 1;
-let tx = 0;
-let ty = 0;
+let baseWidth = 0;
+let baseHeight = 0;
 
 const MIN_ZOOM = 1;
 const MAX_ZOOM = 4;
@@ -134,9 +145,22 @@ function click(d) {
 document.getElementById("minus").onclick = () => click(-0.5);
 document.getElementById("plus").onclick = () => click(0.5);
 
-function applyTransform() {
-  stage.style.transform =
-    `translate(${tx}px, ${ty}px) scale(${zoom})`;
+bar.addEventListener("pointerdown", e => {
+  e.stopPropagation();
+});
+
+function updateStage() {
+  stage.style.width = (baseWidth * zoom) + "px";
+  stage.style.height = (baseHeight * zoom) + "px";
+
+  applyTransformDimensions();
+}
+
+function applyTransformDimensions() {
+  if (!baseWidth || !baseHeight) return;
+
+  img.style.width = "100%";
+  img.style.height = "100%";
 }
 
 function distance(a, b) {
@@ -150,67 +174,50 @@ function midpoint(a, b) {
   };
 }
 
-function zoomAt(newZoom, x, y) {
-  newZoom = Math.max(
-    MIN_ZOOM,
-    Math.min(MAX_ZOOM, newZoom)
-  );
-
-  const contentX = (x - tx) / zoom;
-  const contentY = (y - ty) / zoom;
-
-  tx = x - contentX * newZoom;
-  ty = y - contentY * newZoom;
-
-  zoom = newZoom;
-
-  if (zoom === 1) {
-    tx = 0;
-    ty = 0;
-  }
-
-  applyTransform();
-}
-
 function point(e) {
   const r = wrap.getBoundingClientRect();
+
   return {
     x: e.clientX - r.left,
     y: e.clientY - r.top
   };
 }
 
-wrap.addEventListener("pointerdown", e => {
-  if (e.pointerType !== "touch") return;
-
-  e.preventDefault();
-  wrap.setPointerCapture(e.pointerId);
-
-  pointers.set(e.pointerId, point(e));
-
+function startGesture() {
   if (pointers.size === 2) {
     const pts = [...pointers.values()];
     const mid = midpoint(pts[0], pts[1]);
 
     gesture = {
       type: "pinch",
-      distance: distance(pts[0], pts[1]),
+      distance: Math.max(1, distance(pts[0], pts[1])),
       zoom: zoom,
-      contentX: (mid.x - tx) / zoom,
-      contentY: (mid.y - ty) / zoom
+      contentX: (wrap.scrollLeft + mid.x) / zoom,
+      contentY: (wrap.scrollTop + mid.y) / zoom
     };
-
-  } else if (pointers.size === 1 && zoom > 1) {
-    const p = point(e);
+  } else if (pointers.size === 1) {
+    const p = [...pointers.values()][0];
 
     gesture = {
       type: "pan",
       x: p.x,
       y: p.y,
-      tx: tx,
-      ty: ty
+      scrollLeft: wrap.scrollLeft,
+      scrollTop: wrap.scrollTop
     };
   }
+}
+
+wrap.addEventListener("pointerdown", e => {
+  if (e.pointerType !== "touch") return;
+
+  e.preventDefault();
+
+  wrap.setPointerCapture(e.pointerId);
+
+  pointers.set(e.pointerId, point(e));
+
+  startGesture();
 });
 
 wrap.addEventListener("pointermove", e => {
@@ -224,7 +231,10 @@ wrap.addEventListener("pointermove", e => {
     const pts = [...pointers.values()];
     const mid = midpoint(pts[0], pts[1]);
 
-    const currentDistance = distance(pts[0], pts[1]);
+    const currentDistance = Math.max(
+      1,
+      distance(pts[0], pts[1])
+    );
 
     const newZoom = Math.max(
       MIN_ZOOM,
@@ -236,39 +246,30 @@ wrap.addEventListener("pointermove", e => {
 
     zoom = newZoom;
 
-    tx = mid.x - gesture.contentX * zoom;
-    ty = mid.y - gesture.contentY * zoom;
+    updateStage();
 
-    if (zoom === 1) {
-      tx = 0;
-      ty = 0;
-    }
+    wrap.scrollLeft =
+      gesture.contentX * zoom - mid.x;
 
-    applyTransform();
+    wrap.scrollTop =
+      gesture.contentY * zoom - mid.y;
 
   } else if (pointers.size === 1 && gesture?.type === "pan") {
     const p = point(e);
 
-    tx = gesture.tx + p.x - gesture.x;
-    ty = gesture.ty + p.y - gesture.y;
+    wrap.scrollLeft =
+      gesture.scrollLeft - (p.x - gesture.x);
 
-    applyTransform();
+    wrap.scrollTop =
+      gesture.scrollTop - (p.y - gesture.y);
   }
 });
 
 function endPointer(e) {
   pointers.delete(e.pointerId);
 
-  if (pointers.size === 1 && zoom > 1) {
-    const p = [...pointers.values()][0];
-
-    gesture = {
-      type: "pan",
-      x: p.x,
-      y: p.y,
-      tx: tx,
-      ty: ty
-    };
+  if (pointers.size > 0) {
+    startGesture();
   } else {
     gesture = null;
   }
@@ -276,29 +277,61 @@ function endPointer(e) {
 
 wrap.addEventListener("pointerup", endPointer);
 wrap.addEventListener("pointercancel", endPointer);
+wrap.addEventListener("lostpointercapture", e => {
+  if (pointers.has(e.pointerId)) endPointer(e);
+});
+
+function zoomAt(newZoom, x, y) {
+  newZoom = Math.max(
+    MIN_ZOOM,
+    Math.min(MAX_ZOOM, newZoom)
+  );
+
+  const contentX = (wrap.scrollLeft + x) / zoom;
+  const contentY = (wrap.scrollTop + y) / zoom;
+
+  zoom = newZoom;
+
+  updateStage();
+
+  wrap.scrollLeft = contentX * zoom - x;
+  wrap.scrollTop = contentY * zoom - y;
+}
 
 wrap.addEventListener("wheel", e => {
-  e.preventDefault();
+  if (e.ctrlKey) {
+    e.preventDefault();
 
-  const p = point(e);
-  const factor = e.deltaY < 0 ? 1.15 : 0.87;
+    const p = point(e);
+    const factor = e.deltaY < 0 ? 1.12 : 0.89;
 
-  zoomAt(zoom * factor, p.x, p.y);
+    zoomAt(zoom * factor, p.x, p.y);
+  }
 }, { passive: false });
 
 function layout() {
   if (!A || !img.naturalWidth) return;
 
-  const W = img.clientWidth;
-  const H = img.clientHeight;
+  const previousWidth = baseWidth;
 
-  const boxes = document.getElementById("boxes");
+  baseWidth = wrap.clientWidth;
+  baseHeight =
+    baseWidth * img.naturalHeight / img.naturalWidth;
+
+  updateStage();
+
+  if (previousWidth && previousWidth !== baseWidth) {
+    wrap.scrollLeft = 0;
+    wrap.scrollTop = 0;
+  }
+
   boxes.innerHTML = "";
 
   A.boxes.forEach((b, i) => {
     const d = document.createElement("div");
 
-    d.className = "box" + (i === A.pick ? " sel" : "");
+    d.className =
+      "box" + (i === A.pick ? " sel" : "");
 
     d.style.left = b[0] * 100 + "%";
     d.style.top = b[1] * 100 + "%";
@@ -318,28 +351,34 @@ function layout() {
 
     let left = Math.max(
       0,
-      Math.min(b[0] * W, W - bar.offsetWidth)
+      Math.min(b[0] * baseWidth, baseWidth - bar.offsetWidth)
     );
 
-    let top = b[1] * H - bar.offsetHeight - 8;
+    let top =
+      b[1] * baseHeight - bar.offsetHeight - 8;
 
-    if (top < 0) top = b[3] * H + 8;
+    if (top < 0) {
+      top = b[3] * baseHeight + 8;
+    }
 
     bar.style.left = left + "px";
     bar.style.top = top + "px";
-
   } else {
     bar.style.display = "none";
   }
-
-  wrap.style.height = H + "px";
 
   send("streamlit:setFrameHeight", {
     height: document.documentElement.scrollHeight
   });
 }
 
-img.onload = layout;
+img.onload = () => {
+  zoom = 1;
+  wrap.scrollLeft = 0;
+  wrap.scrollTop = 0;
+  layout();
+};
+
 window.addEventListener("resize", layout);
 
 window.addEventListener("message", e => {
@@ -349,11 +388,6 @@ window.addEventListener("message", e => {
     if (A.img !== lastImg) {
       lastImg = A.img;
       img.src = "data:image/png;base64," + A.img;
-
-      zoom = 1;
-      tx = 0;
-      ty = 0;
-      applyTransform();
     } else {
       layout();
     }
@@ -367,3 +401,4 @@ send("streamlit:componentReady", {
 
 </body>
 </html>
+
