@@ -1,126 +1,690 @@
+
+<!DOCTYPE html>
+<html>
+<head>
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/web/pdf_viewer.css">
-<body style="margin:0;font-family:sans-serif;padding-bottom:160px">
-<button id="btn" style="margin-bottom:6px">Phrase: OFF</button>
-<div id="status">Loading page...</div>
-<div id="page" style="position:relative"><canvas></canvas><div class="textLayer"></div></div>
-<div id="pop" onclick="this.style.display='none'" style="display:none;position:absolute;z-index:10;max-width:240px;background:#222;color:#fff;padding:8px 12px;border-radius:8px;white-space:pre-wrap;cursor:pointer"></div>
-<script type="module">
-const $ = s => document.querySelector(s);
-const box = $("#page"), pop = $("#pop"), status = $("#status"), btn = $("#btn");
-const canvas = $("canvas"), layer = $(".textLayer");
-const touch = matchMedia("(pointer: coarse)").matches;
-let args = {}, shown = "", current = "", phrase = false, first = null;
 
-const send = (type, data) => parent.postMessage({isStreamlitMessage: true, type, ...data}, "*");
-const resize = () => send("streamlit:setFrameHeight", {height: document.body.scrollHeight + 20});
-const show = msg => { pop.textContent = msg; pop.style.display = "block"; resize(); };
+<style>
+* { box-sizing: border-box; }
 
-async function draw() {
-  status.textContent = "Loading page...";
-  resize();
-  const base = "https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/legacy/build/";
-  const pdfjs = await import(base + "pdf.min.mjs");
-  pdfjs.GlobalWorkerOptions.workerSrc = base + "pdf.worker.min.mjs";
-  const data = Uint8Array.from(atob(args.pdf), c => c.charCodeAt(0));
-  const page = await (await pdfjs.getDocument({data}).promise).getPage(args.page);
-  const scale = document.body.clientWidth / page.getViewport({scale: 1}).width;
-  const viewport = page.getViewport({scale}), dpr = Math.min(window.devicePixelRatio || 1, 2);
-  canvas.width = viewport.width * dpr;
-  canvas.height = viewport.height * dpr;
-  canvas.style.width = viewport.width + "px";
-  canvas.style.height = viewport.height + "px";
-  await page.render({canvasContext: canvas.getContext("2d"), viewport, transform: [dpr, 0, 0, dpr, 0, 0]}).promise;
-  layer.replaceChildren();
-  layer.style.setProperty("--scale-factor", scale);
-  await new pdfjs.TextLayer({textContentSource: await page.getTextContent(), container: layer, viewport}).render();
-  status.textContent = "";
-  resize();
+html, body {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: #f2f2f2;
+    font-family: Arial, sans-serif;
 }
 
-function ask(word, r) {
-  if (!word || word.length > 300) return;
-  pop.style.left = Math.max(0, Math.min(r.left, innerWidth - 270)) + "px";
-  pop.style.top = r.bottom + scrollY + 6 + "px";
-  const t = layer.textContent, i = Math.max(0, t.indexOf(word));
-  current = word;
-  show(args.word === word ? args.meaning : "...");
-  send("streamlit:setComponentValue", {value: {word, sentence: t.slice(Math.max(0, i - 200), i + word.length + 200)}, dataType: "json"});
+#app {
+    width: 100%;
+    height: 100dvh;
+    position: relative;
+    overflow: hidden;
+}
+
+#viewer {
+    position: absolute;
+    inset: 0;
+    overflow: auto;
+    background: #e9e9e9;
+    touch-action: none;
+    overscroll-behavior: contain;
+    scrollbar-width: none;
+}
+#viewer::-webkit-scrollbar { display: none; }
+
+#surface {
+    position: relative;
+    margin: 0 auto;
+}
+
+#stage {
+    position: absolute;
+    top: 0;
+    left: 0;
+    transform-origin: top left;
+    background: white;
+    box-shadow: 0 2px 12px #0002;
+}
+
+#pdfCanvas {
+    display: block;
+    position: absolute;
+    top: 0;
+    left: 0;
+    pointer-events: none;
+}
+
+.textLayer {
+    position: absolute;
+    inset: 0;
+    overflow: hidden;
+    line-height: 1;
+    opacity: 1;
+    transform-origin: 0 0;
+    -webkit-user-select: text;
+    user-select: text;
+}
+
+.textLayer span {
+    color: transparent;
+    position: absolute;
+    white-space: pre;
+    cursor: text;
+    transform-origin: 0 0;
+}
+
+#topbar {
+    position: absolute;
+    z-index: 20;
+    top: 10px;
+    left: 50%;
+    transform: translateX(-50%);
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    background: #202020eF;
+    color: white;
+    padding: 7px 13px;
+    border-radius: 30px;
+    box-shadow: 0 2px 12px #0003;
+    font-size: 12px;
+    white-space: nowrap;
+}
+
+#pageCount {
+    font-weight: 600;
+    min-width: 48px;
+    text-align: center;
+    font-variant-numeric: tabular-nums;
+}
+
+#progress {
+    width: 55px;
+    height: 3px;
+    border-radius: 5px;
+    background: #666;
+    overflow: hidden;
+}
+
+#progressFill {
+    height: 100%;
+    width: 0%;
+    background: white;
+    border-radius: 5px;
+}
+
+#phrase {
+    border: 0;
+    background: #444;
+    color: white;
+    border-radius: 20px;
+    padding: 5px 9px;
+    font-size: 11px;
+}
+
+#phrase.active { background: #287b54; }
+
+#status {
+    position: absolute;
+    z-index: 30;
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    color: #555;
+    font-size: 14px;
+    text-align: center;
+}
+
+#pop {
+    display: none;
+    position: absolute;
+    z-index: 40;
+    max-width: min(270px, calc(100vw - 24px));
+    max-height: 38%;
+    overflow: auto;
+    background: #202020;
+    color: white;
+    padding: 10px 13px;
+    border-radius: 12px;
+    font-size: 13px;
+    line-height: 1.45;
+    white-space: pre-wrap;
+    box-shadow: 0 3px 15px #0004;
+}
+
+#hint {
+    position: absolute;
+    z-index: 15;
+    bottom: 12px;
+    left: 50%;
+    transform: translateX(-50%);
+    background: #202020bb;
+    color: white;
+    padding: 6px 11px;
+    border-radius: 20px;
+    font-size: 10px;
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity .3s;
+}
+</style>
+</head>
+
+<body>
+<div id="app">
+    <div id="viewer">
+        <div id="surface">
+            <div id="stage">
+                <canvas id="pdfCanvas"></canvas>
+                <div class="textLayer"></div>
+            </div>
+        </div>
+    </div>
+
+    <div id="topbar">
+        <span id="pageCount">1 / 1</span>
+        <div id="progress"><div id="progressFill"></div></div>
+        <button id="phrase">Phrase: OFF</button>
+    </div>
+
+    <div id="status">Loading PDF...</div>
+    <div id="pop"></div>
+    <div id="hint">Swipe to change page · Pinch to zoom</div>
+</div>
+
+<script type="module">
+const $ = s => document.querySelector(s);
+
+const viewer = $("#viewer");
+const surface = $("#surface");
+const stage = $("#stage");
+const canvas = $("#pdfCanvas");
+const layer = $(".textLayer");
+const status = $("#status");
+const pop = $("#pop");
+const phraseButton = $("#phrase");
+const pageCount = $("#pageCount");
+const progressFill = $("#progressFill");
+const hint = $("#hint");
+
+let args = {};
+let pdfDocument = null;
+let renderedPage = 0;
+let renderedPdf = "";
+let phrase = false;
+let firstRange = null;
+let currentWord = "";
+let zoom = 1;
+let baseWidth = 0;
+let baseHeight = 0;
+let pointerMap = new Map();
+let gesture = null;
+let suppressClick = false;
+let eventCounter = 0;
+let lastTap = 0;
+
+const send = (type, data = {}) => {
+    parent.postMessage({
+        isStreamlitMessage: true,
+        type,
+        ...data
+    }, "*");
+};
+
+function resizeFrame() {
+    send("streamlit:setFrameHeight", {
+        height: Math.max(420, Math.round(window.innerHeight))
+    });
+}
+
+function emitEvent(value) {
+    eventCounter += 1;
+    send("streamlit:setComponentValue", {
+        value: {
+            ...value,
+            event_id: Date.now() + "-" + eventCounter
+        },
+        dataType: "json"
+    });
+}
+
+function updateCounter() {
+    const total = args.total_pages || 1;
+    const page = args.page || 1;
+    pageCount.textContent = `${page} / ${total}`;
+    progressFill.style.width = `${(page / total) * 100}%`;
+}
+
+function closePopup() {
+    pop.style.display = "none";
+    currentWord = "";
+    firstRange = null;
+}
+
+function showPopup(message, rect) {
+    pop.textContent = message;
+    pop.style.display = "block";
+
+    const viewerRect = viewer.getBoundingClientRect();
+    const left = rect
+        ? rect.left - viewerRect.left + viewer.scrollLeft
+        : viewer.scrollLeft + 12;
+
+    const top = rect
+        ? rect.bottom - viewerRect.top + viewer.scrollTop + 7
+        : viewer.scrollTop + 50;
+
+    pop.style.left = Math.max(
+        viewer.scrollLeft + 8,
+        Math.min(left, viewer.scrollLeft + viewer.clientWidth - 280)
+    ) + "px";
+
+    pop.style.top = Math.max(
+        viewer.scrollTop + 8,
+        Math.min(top, viewer.scrollTop + viewer.clientHeight - 100)
+    ) + "px";
+}
+
+function applyZoom(nextZoom, centerX, centerY) {
+    const oldZoom = zoom;
+    nextZoom = Math.max(1, Math.min(4, nextZoom));
+
+    const contentX = (viewer.scrollLeft + centerX) / oldZoom;
+    const contentY = (viewer.scrollTop + centerY) / oldZoom;
+
+    zoom = nextZoom;
+
+    stage.style.transform = `scale(${zoom})`;
+    surface.style.width = (baseWidth * zoom) + "px";
+    surface.style.height = (baseHeight * zoom) + "px";
+
+    viewer.scrollLeft = contentX * zoom - centerX;
+    viewer.scrollTop = contentY * zoom - centerY;
+}
+
+function resetZoom() {
+    zoom = 1;
+    stage.style.transform = "scale(1)";
+    surface.style.width = baseWidth + "px";
+    surface.style.height = baseHeight + "px";
+    viewer.scrollLeft = 0;
+    viewer.scrollTop = 0;
+}
+
+async function draw() {
+    if (!args.pdf || !args.page) return;
+
+    status.textContent = "Loading page...";
+    closePopup();
+
+    const base =
+        "https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/legacy/build/";
+
+    const pdfjs = await import(base + "pdf.min.mjs");
+    pdfjs.GlobalWorkerOptions.workerSrc = base + "pdf.worker.min.mjs";
+
+    if (!pdfDocument || renderedPdf !== args.pdf) {
+        const data = Uint8Array.from(
+            atob(args.pdf),
+            c => c.charCodeAt(0)
+        );
+
+        pdfDocument = await pdfjs.getDocument({ data }).promise;
+        renderedPdf = args.pdf;
+    }
+
+    const page = await pdfDocument.getPage(args.page);
+
+    // Fit the PDF to the available mobile width.
+    const original = page.getViewport({ scale: 1 });
+    const availableWidth = viewer.clientWidth;
+    const scale = availableWidth / original.width;
+    const viewport = page.getViewport({ scale });
+
+    baseWidth = viewport.width;
+    baseHeight = viewport.height;
+
+    surface.style.width = baseWidth + "px";
+    surface.style.height = baseHeight + "px";
+    stage.style.width = baseWidth + "px";
+    stage.style.height = baseHeight + "px";
+
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+
+    canvas.width = Math.floor(baseWidth * dpr);
+    canvas.height = Math.floor(baseHeight * dpr);
+    canvas.style.width = baseWidth + "px";
+    canvas.style.height = baseHeight + "px";
+
+    await page.render({
+        canvasContext: canvas.getContext("2d"),
+        viewport,
+        transform: [dpr, 0, 0, dpr, 0, 0]
+    }).promise;
+
+    layer.replaceChildren();
+    layer.style.setProperty("--scale-factor", scale);
+
+    const textContent = await page.getTextContent();
+
+    await new pdfjs.TextLayer({
+        textContentSource: textContent,
+        container: layer,
+        viewport
+    }).render();
+
+    resetZoom();
+    renderedPage = args.page;
+    updateCounter();
+
+    status.textContent = "";
+    resizeFrame();
+}
+
+function ask(word, rect) {
+    word = word.trim();
+
+    if (!word || word.length > 300) return;
+
+    const text = layer.textContent || "";
+    const index = Math.max(0, text.indexOf(word));
+
+    currentWord = word;
+
+    showPopup(
+        args.word === word && args.meaning
+            ? args.meaning
+            : "Getting explanation...",
+        rect
+    );
+
+    emitEvent({
+        action: "word",
+        word,
+        sentence: text.slice(
+            Math.max(0, index - 200),
+            index + word.length + 200
+        )
+    });
 }
 
 function wordAt(x, y) {
-  for (const span of layer.querySelectorAll("span")) {
-    const node = span.firstChild;
-    if (node?.nodeType !== 3) continue;
-    for (const m of node.textContent.matchAll(/[^\s.,;:!?()\[\]"“”]+/g)) {
-      const range = document.createRange();
-      range.setStart(node, m.index);
-      range.setEnd(node, m.index + m[0].length);
-      const r = range.getBoundingClientRect();
-      if (x >= r.left && x <= r.right && y >= r.top - 3 && y <= r.bottom + 3) return range;
+    for (const span of layer.querySelectorAll("span")) {
+        const node = span.firstChild;
+        if (!node || node.nodeType !== Node.TEXT_NODE) continue;
+
+        const pattern = /[^\s.,;:!?()\[\]"“”]+/g;
+
+        for (const match of node.textContent.matchAll(pattern)) {
+            const range = document.createRange();
+            range.setStart(node, match.index);
+            range.setEnd(node, match.index + match[0].length);
+
+            const rect = range.getBoundingClientRect();
+
+            if (
+                x >= rect.left && x <= rect.right &&
+                y >= rect.top - 3 && y <= rect.bottom + 3
+            ) {
+                return range;
+            }
+        }
     }
-  }
-  return null;
+    return null;
 }
 
-pop.onclick = () => {
-  pop.style.display = "none";
-  current = "";
-  first = null;
-  resize();
-};
+function selectAt(x, y) {
+    const range = wordAt(x, y);
 
-function close(e) {
-  if (pop.style.display === "none" || first) return;
-  e.stopPropagation();
-  pop.style.display = "none";
-  current = "";
-  resize();
-}
-document.addEventListener(touch ? "click" : "mousedown", close, true);
-
-btn.onclick = () => {
-  phrase = !phrase;
-  first = null;
-  btn.textContent = "Phrase: " + (phrase ? "ON" : "OFF");
-};
-
-if (touch) {
-  layer.style.userSelect = layer.style.webkitUserSelect = "none";
-  layer.addEventListener("click", e => {
-    const range = wordAt(e.clientX, e.clientY);
-    if (!range) { pop.style.display = "none"; return; }
-    if (!phrase) return ask(range.toString(), range.getBoundingClientRect());
-    if (!first) {
-      first = range;
-      const r = range.getBoundingClientRect();
-      pop.style.left = "0px";
-      pop.style.top = r.bottom + scrollY + 6 + "px";
-      return show("Now tap the last word");
+    if (!range) {
+        closePopup();
+        return;
     }
-    first.setEnd(range.endContainer, range.endOffset);
-    ask(first.toString().trim(), range.getBoundingClientRect());
-    first = null;
-  });
-} else {
-  btn.style.display = "none";
-  layer.addEventListener("mouseup", () => {
-    const sel = getSelection(), word = sel.toString().trim();
-    if (word) ask(word, sel.getRangeAt(0).getBoundingClientRect());
-    else pop.style.display = "none";
-  });
+
+    if (!phrase) {
+        ask(range.toString(), range.getBoundingClientRect());
+        return;
+    }
+
+    if (!firstRange) {
+        firstRange = range.cloneRange();
+        showPopup(
+            "Now tap the last word",
+            range.getBoundingClientRect()
+        );
+        return;
+    }
+
+    try {
+        const combined = firstRange.cloneRange();
+        combined.setEnd(range.endContainer, range.endOffset);
+
+        ask(combined.toString().trim(), range.getBoundingClientRect());
+    } catch {
+        ask(range.toString(), range.getBoundingClientRect());
+    }
+
+    firstRange = null;
 }
+
+phraseButton.addEventListener("click", () => {
+    phrase = !phrase;
+    firstRange = null;
+    phraseButton.textContent = "Phrase: " + (phrase ? "ON" : "OFF");
+    phraseButton.classList.toggle("active", phrase);
+});
+
+pop.addEventListener("click", closePopup);
+
+// Touch gestures: swipe, vertical pan and pinch zoom.
+viewer.addEventListener("pointerdown", e => {
+    if (e.pointerType !== "touch") return;
+
+    viewer.setPointerCapture(e.pointerId);
+
+    pointerMap.set(e.pointerId, {
+        x: e.clientX,
+        y: e.clientY
+    });
+
+    if (pointerMap.size === 1) {
+        gesture = {
+            startX: e.clientX,
+            startY: e.clientY,
+            lastX: e.clientX,
+            lastY: e.clientY,
+            startScrollLeft: viewer.scrollLeft,
+            startScrollTop: viewer.scrollTop,
+            moved: false,
+            mode: "pending"
+        };
+    } else if (pointerMap.size === 2) {
+        const points = [...pointerMap.values()];
+        const dx = points[0].x - points[1].x;
+        const dy = points[0].y - points[1].y;
+
+        gesture = {
+            mode: "pinch",
+            distance: Math.hypot(dx, dy),
+            zoom: zoom,
+            centerX: (points[0].x + points[1].x) / 2,
+            centerY: (points[0].y + points[1].y) / 2
+        };
+
+        suppressClick = true;
+    }
+});
+
+viewer.addEventListener("pointermove", e => {
+    if (!pointerMap.has(e.pointerId)) return;
+
+    pointerMap.set(e.pointerId, {
+        x: e.clientX,
+        y: e.clientY
+    });
+
+    if (pointerMap.size === 2 && gesture?.mode === "pinch") {
+        const points = [...pointerMap.values()];
+        const dx = points[0].x - points[1].x;
+        const dy = points[0].y - points[1].y;
+        const distance = Math.hypot(dx, dy);
+
+        const rect = viewer.getBoundingClientRect();
+        const centerX = gesture.centerX - rect.left;
+        const centerY = gesture.centerY - rect.top;
+
+        applyZoom(
+            gesture.zoom * distance / gesture.distance,
+            centerX,
+            centerY
+        );
+        return;
+    }
+
+    if (pointerMap.size !== 1 || !gesture) return;
+
+    const dx = e.clientX - gesture.startX;
+    const dy = e.clientY - gesture.startY;
+
+    if (!gesture.moved && Math.hypot(dx, dy) > 10) {
+        gesture.moved = true;
+
+        if (zoom > 1.02) {
+            gesture.mode = "pan";
+        } else {
+            gesture.mode =
+                Math.abs(dx) > Math.abs(dy) * 1.2
+                    ? "swipe"
+                    : "vertical";
+        }
+
+        if (gesture.mode !== "vertical") {
+            suppressClick = true;
+        }
+    }
+
+    if (!gesture.moved) return;
+
+    if (gesture.mode === "pan" || gesture.mode === "vertical") {
+        viewer.scrollLeft -= e.clientX - gesture.lastX;
+        viewer.scrollTop -= e.clientY - gesture.lastY;
+    }
+
+    gesture.lastX = e.clientX;
+    gesture.lastY = e.clientY;
+});
+
+viewer.addEventListener("pointerup", e => {
+    if (!pointerMap.has(e.pointerId)) return;
+
+    pointerMap.delete(e.pointerId);
+
+    if (pointerMap.size > 0) {
+        gesture = null;
+        return;
+    }
+
+    if (gesture?.mode === "swipe") {
+        const dx = e.clientX - gesture.startX;
+        const threshold = Math.max(65, viewer.clientWidth * 0.16);
+
+        if (Math.abs(dx) > threshold) {
+            const nextPage =
+                (args.page || 1) + (dx < 0 ? 1 : -1);
+
+            if (
+                nextPage >= 1 &&
+                nextPage <= (args.total_pages || 1)
+            ) {
+                emitEvent({
+                    action: "page",
+                    page: nextPage
+                });
+            }
+        }
+    }
+
+    if (gesture?.moved) {
+    suppressClick = true;
+} else if (pointerMap.size === 0 && gesture) {
+    selectAt(e.clientX, e.clientY);
+    suppressClick = true;
+}
+
+gesture = null;
+});
+
+viewer.addEventListener("pointercancel", e => {
+    pointerMap.delete(e.pointerId);
+    gesture = null;
+});
+
+layer.addEventListener("click", e => {
+    if (suppressClick) {
+        suppressClick = false;
+        return;
+    }
+
+    const now = Date.now();
+
+    // Keep normal tap selection. A rapid second tap is also accepted.
+    lastTap = now;
+    selectAt(e.clientX, e.clientY);
+});
+
+// Desktop: preserve mouse text selection.
+layer.addEventListener("mouseup", () => {
+    if (window.matchMedia("(pointer: coarse)").matches) return;
+
+    const selection = window.getSelection();
+    const selected = selection?.toString().trim();
+
+    if (selected) {
+        ask(selected, selection.getRangeAt(0).getBoundingClientRect());
+    } else {
+        closePopup();
+    }
+});
 
 window.addEventListener("message", async e => {
-  if (e.data.type !== "streamlit:render") return;
-  args = e.data.args;
-  const id = args.page + args.pdf;
-  if (id !== shown) {
-    shown = id; current = ""; first = null; pop.style.display = "none";
-    try { await draw(); }
-    catch (err) { status.textContent = "Error: " + err.message; resize(); }
-  }
-  if (current && args.word === current) show(args.meaning);
+    if (e.data?.type !== "streamlit:render") return;
+
+    args = e.data.args || {};
+
+    updateCounter();
+
+    const needsDraw =
+        renderedPage !== args.page ||
+        renderedPdf !== args.pdf;
+
+    if (needsDraw) {
+        try {
+            await draw();
+        } catch (error) {
+            status.textContent = "Unable to display PDF: " + error.message;
+            console.error(error);
+        }
+    }
+
+    if (currentWord && args.word === currentWord && args.meaning) {
+        showPopup(args.meaning);
+    }
 });
-send("streamlit:componentReady", {apiVersion: 1});
+
+window.addEventListener("resize", () => {
+    if (args.pdf) {
+        renderedPage = 0;
+        draw().catch(error => {
+            status.textContent = "Error: " + error.message;
+        });
+    }
+});
+
+send("streamlit:componentReady", { apiVersion: 1 });
 </script>
 </body>
+</html>

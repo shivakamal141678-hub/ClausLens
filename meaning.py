@@ -1,6 +1,7 @@
 
 from comp import declare
 import base64
+import hashlib
 import io
 import streamlit as st
 from google import genai
@@ -48,128 +49,113 @@ def ask_page(pdf_bytes, page, question, lang):
     return reply.text
 
 
-# Mobile layout
+# Use the full available screen width
 st.markdown("""
 <style>
 .block-container {
     max-width: 100% !important;
-    padding-left: 8px !important;
-    padding-right: 8px !important;
-    padding-top: 1rem !important;
+    padding: 0.6rem 4px 1rem !important;
 }
-
-.page-pill {
-    background: #292929;
-    color: white;
-    border-radius: 999px;
-    padding: 10px 8px;
-    text-align: center;
-    font-size: 14px;
-    font-weight: 600;
-    min-height: 42px;
-}
-
-div.stButton > button {
-    border-radius: 999px !important;
-    min-height: 42px !important;
-    font-size: 20px !important;
+header[data-testid="stHeader"] {
+    height: 2rem;
 }
 </style>
 """, unsafe_allow_html=True)
 
-
 st.title("Word Helper")
 
-file = st.file_uploader("Upload a book", type="pdf")
+# Keep upload and settings out of the reading area
+file = st.sidebar.file_uploader("Upload or replace a book", type="pdf")
+
 lang = st.sidebar.radio(
     "Meaning in",
-    ["English", "Telugu", "Hindi"]
+    ["English", "Telugu", "Hindi"],
 )
 
 if file:
     pdf_bytes = file.getvalue()
+    file_id = hashlib.sha256(pdf_bytes).hexdigest()
     reader = PdfReader(io.BytesIO(pdf_bytes))
     total_pages = len(reader.pages)
 
-    # Reset page when a different PDF is uploaded
-    if (
-        "wh_page" not in st.session_state
-        or st.session_state.get("wh_file") != file.name
-    ):
+    # Reset reading state when a different PDF is uploaded
+    if st.session_state.get("wh_file") != file_id:
+        st.session_state.wh_file = file_id
         st.session_state.wh_page = 1
-        st.session_state.wh_file = file.name
+        st.session_state.wh_word = ""
+        st.session_state.wh_sentence = ""
+        st.session_state.wh_last_event = None
 
-    st.session_state.wh_page = min(
-        max(1, st.session_state.wh_page),
-        total_pages
+    # Read the latest event sent by the PDF viewer
+    event = st.session_state.get("picker")
+
+    if isinstance(event, dict):
+        event_id = event.get("event_id")
+
+        if event_id and event_id != st.session_state.wh_last_event:
+            st.session_state.wh_last_event = event_id
+
+            if event.get("action") == "page":
+                new_page = event.get("page", 1)
+                if isinstance(new_page, int):
+                    st.session_state.wh_page = min(
+                        max(1, new_page),
+                        total_pages,
+                    )
+
+            elif event.get("action") == "word":
+                st.session_state.wh_word = event.get("word", "")
+                st.session_state.wh_sentence = event.get(
+                    "sentence", ""
+                )
+
+    # Keep page within the PDF
+    page = min(
+        max(1, st.session_state.get("wh_page", 1)),
+        total_pages,
     )
+    st.session_state.wh_page = page
 
-    # Page navigation
-    left, middle, right = st.columns([1, 3, 1])
+    # Explain the selected word
+    word = st.session_state.get("wh_word", "")
+    sentence = st.session_state.get("wh_sentence", "")
+    meaning = ""
 
-    with left:
-        if st.button("−", key="wh_prev", use_container_width=True):
-            st.session_state.wh_page = max(
-                1, st.session_state.wh_page - 1
-            )
-
-    with middle:
-        st.markdown(
-            f'<div class="page-pill">'
-            f'{st.session_state.wh_page} / {total_pages}'
-            f'</div>',
-            unsafe_allow_html=True
-        )
-
-    with right:
-        if st.button("+", key="wh_next", use_container_width=True):
-            st.session_state.wh_page = min(
-                total_pages, st.session_state.wh_page + 1
-            )
-
-    page = st.session_state.wh_page
-
-    # Word selection and explanation
-    picked = st.session_state.get("picker")
-    word, meaning = "", ""
-
-    if picked:
-        word = picked["word"]
+    if word:
         try:
-            meaning = explain(
-                word,
-                picked["sentence"],
-                lang
-            )
+            meaning = explain(word, sentence, lang)
         except Exception as e:
             meaning = f"Error: {e}"
-            print(meaning)
 
     # PDF viewer
-    pdf = base64.b64encode(pdf_bytes).decode()
+    pdf = base64.b64encode(pdf_bytes).decode("ascii")
+
     picker(
         pdf=pdf,
         page=page,
+        total_pages=total_pages,
         word=word,
         meaning=meaning,
-        key="picker"
+        key="picker",
     )
 
-    # Diagram explanation
+    # Explain diagrams
     if st.sidebar.toggle("Explain diagrams"):
         question = st.sidebar.text_input(
             "Ask about this page (optional)"
         )
-        try:
-            result = ask_page(
-                pdf_bytes,
-                page,
-                question or "Explain the diagrams on this page.",
-                lang
-            )
-            st.sidebar.write(result)
-        except Exception as e:
-            st.sidebar.error(f"Error: {e}")
+
+        if st.sidebar.button("Explain this page"):
+            try:
+                result = ask_page(
+                    pdf_bytes,
+                    page,
+                    question or "Explain the diagrams on this page.",
+                    lang,
+                )
+                st.sidebar.write(result)
+            except Exception as e:
+                st.sidebar.error(f"Error: {e}")
 
     # Teach this page
     if st.sidebar.button("Teach me this page"):
@@ -179,8 +165,12 @@ if file:
                 page,
                 "Explain this page in 3 simple points, "
                 "then ask me 2 questions to check I understood.",
-                lang
+                lang,
             )
             st.sidebar.write(result)
         except Exception as e:
             st.sidebar.error(f"Error: {e}")
+
+else:
+    st.info("Upload a PDF using the sidebar to start reading.")
+
