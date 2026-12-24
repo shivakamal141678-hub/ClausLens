@@ -5,6 +5,7 @@ import hashlib
 import io
 
 import streamlit as st
+import streamlit.components.v1 as components
 from google import genai
 from google.genai import types
 from pypdf import PdfReader, PdfWriter
@@ -62,7 +63,7 @@ def ask_page(pdf_bytes, page, question, lang):
 
 
 # ---------------------------------
-# ClausLens styling
+# Main application layout
 # ---------------------------------
 st.markdown("""
 <style>
@@ -74,101 +75,129 @@ st.markdown("""
 header[data-testid="stHeader"] {
     height: 2rem;
 }
+</style>
+""", unsafe_allow_html=True)
 
-/* Brand header */
-.brand-header {
+
+# ---------------------------------
+# ClausLens animated brand
+# ---------------------------------
+components.html("""
+<!DOCTYPE html>
+<html>
+<head>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+* {
+    box-sizing: border-box;
+}
+
+html, body {
+    margin: 0;
+    padding: 0;
+    background: transparent;
+    font-family: Arial, sans-serif;
+}
+
+.brand {
     display: flex;
     align-items: center;
     gap: 14px;
-    padding: 8px 5px 18px;
+    height: 78px;
+    padding: 5px;
 }
 
 /* Book logo */
-.book-logo {
-    width: 54px;
-    height: 48px;
+.book {
+    width: 58px;
+    height: 54px;
     position: relative;
-    display: flex;
-    align-items: center;
-    justify-content: center;
     flex-shrink: 0;
-    perspective: 300px;
-    animation: bookFloat 3.5s ease-in-out infinite;
+    perspective: 500px;
+    animation: float 3.5s ease-in-out infinite;
 }
 
-.book-cover {
+/* Green book cover */
+.cover {
     position: absolute;
-    width: 43px;
-    height: 34px;
-    background: linear-gradient(145deg, #315e45, #173626);
-    border-radius: 5px 7px 7px 5px;
-    box-shadow: 0 5px 14px #17362635;
-}
-
-.book-left {
-    position: absolute;
+    width: 48px;
+    height: 36px;
     left: 5px;
+    top: 9px;
+    background: linear-gradient(145deg, #3b7654, #173626);
+    border-radius: 5px 7px 7px 5px;
+    box-shadow: 0 5px 14px #17362630;
+}
+
+/* Left page */
+.left {
+    position: absolute;
+    left: 9px;
+    top: 12px;
     width: 21px;
-    height: 29px;
+    height: 30px;
     background: #f5f0df;
     border-radius: 3px 0 0 3px;
-    transform-origin: right center;
     z-index: 2;
 }
 
-.book-right {
+/* Right page */
+.right {
     position: absolute;
-    right: 5px;
+    left: 30px;
+    top: 12px;
     width: 21px;
-    height: 29px;
+    height: 30px;
     background: #fffdf5;
     border-radius: 0 3px 3px 0;
-    transform-origin: left center;
     z-index: 2;
 }
 
-.book-left::after,
-.book-right::after {
+/* Lines on pages */
+.left::after,
+.right::after {
     content: "";
     position: absolute;
-    top: 8px;
     left: 5px;
+    top: 8px;
     width: 11px;
     height: 1px;
-    background: #b6b19f;
+    background: #b8b09c;
     box-shadow:
-        0 5px 0 #b6b19f,
-        0 10px 0 #b6b19f;
+        0 5px 0 #b8b09c,
+        0 10px 0 #b8b09c;
 }
 
 /* Turning page */
-.book-flip {
+.flip {
     position: absolute;
-    right: 5px;
+    left: 30px;
+    top: 12px;
     width: 21px;
-    height: 29px;
-    background: #e9e2ce;
+    height: 30px;
+    background: #eee6d1;
     border-radius: 0 3px 3px 0;
     transform-origin: left center;
-    z-index: 3;
-    animation: pageTurn 2.4s ease-in-out infinite;
+    backface-visibility: hidden;
+    z-index: 4;
+    animation: turnPage 2.8s ease-in-out infinite;
 }
 
-@keyframes pageTurn {
-    0%, 12% {
+@keyframes turnPage {
+    0%, 10% {
         transform: rotateY(0deg);
     }
 
-    42%, 58% {
-        transform: rotateY(-165deg);
+    45%, 60% {
+        transform: rotateY(-175deg);
     }
 
-    88%, 100% {
+    90%, 100% {
         transform: rotateY(0deg);
     }
 }
 
-@keyframes bookFloat {
+@keyframes float {
     0%, 100% {
         transform: translateY(0);
     }
@@ -178,51 +207,62 @@ header[data-testid="stHeader"] {
     }
 }
 
-/* Brand name */
-.brand-name {
-    font-size: 26px;
+/* Text */
+.name {
+    color: #244b36;
+    font-size: 27px;
     font-weight: 800;
     letter-spacing: -1px;
     line-height: 1.15;
-    color: var(--text-color);
 }
 
-.brand-tagline {
-    font-size: 11px;
-    letter-spacing: 1.2px;
-    margin-top: 5px;
-    opacity: 0.65;
-    text-transform: uppercase;
+.tagline {
+    color: #77796e;
+    font-size: 10px;
+    letter-spacing: 1.4px;
+    margin-top: 6px;
+    font-weight: 600;
 }
 
+/* Dark mode */
+@media (prefers-color-scheme: dark) {
+    .name {
+        color: #e5eddf;
+    }
+
+    .tagline {
+        color: #a9b4a7;
+    }
+}
+
+/* Accessibility */
 @media (prefers-reduced-motion: reduce) {
-    .book-logo,
-    .book-flip {
+    .book, .flip {
         animation: none;
     }
 }
 </style>
-""", unsafe_allow_html=True)
+</head>
 
+<body>
+<div class="brand">
 
-# ---------------------------------
-# ClausLens brand HTML
-# ---------------------------------
-st.markdown("""
-<div class="brand-header">
-    <div class="book-logo">
-        <div class="book-cover"></div>
-        <div class="book-left"></div>
-        <div class="book-right"></div>
-        <div class="book-flip"></div>
+    <div class="book">
+        <div class="cover"></div>
+        <div class="left"></div>
+        <div class="right"></div>
+        <div class="flip"></div>
     </div>
 
-    <div>
-        <div class="brand-name">ClausLens</div>
-        <div class="brand-tagline">Read. Understand. Learn.</div>
+    <div class="brand-text">
+        <div class="name">ClausLens</div>
+        <div class="tagline">READ. UNDERSTAND. LEARN.</div>
     </div>
+
 </div>
-""", unsafe_allow_html=True)
+</body>
+</html>
+""", height=82, scrolling=False)
 
 
 # ---------------------------------
@@ -243,12 +283,14 @@ lang = st.sidebar.radio(
 # PDF reader
 # ---------------------------------
 if file:
+
     pdf_bytes = file.getvalue()
     file_id = hashlib.sha256(pdf_bytes).hexdigest()
 
     reader = PdfReader(io.BytesIO(pdf_bytes))
     total_pages = len(reader.pages)
 
+    # Reset when a different PDF is uploaded
     if st.session_state.get("wh_file") != file_id:
         st.session_state.wh_file = file_id
         st.session_state.wh_page = 1
@@ -260,12 +302,15 @@ if file:
     event = st.session_state.get("picker")
 
     if isinstance(event, dict):
+
         event_id = event.get("event_id")
 
         if event_id and event_id != st.session_state.wh_last_event:
+
             st.session_state.wh_last_event = event_id
 
             if event.get("action") == "page":
+
                 new_page = event.get("page", 1)
 
                 if isinstance(new_page, int):
@@ -275,6 +320,7 @@ if file:
                     )
 
             elif event.get("action") == "word":
+
                 st.session_state.wh_word = event.get("word", "")
                 st.session_state.wh_sentence = event.get(
                     "sentence", ""
@@ -313,11 +359,13 @@ if file:
 
     # Explain diagrams
     if st.sidebar.toggle("Explain diagrams"):
+
         question = st.sidebar.text_input(
             "Ask about this page (optional)"
         )
 
         if st.sidebar.button("Explain this page"):
+
             try:
                 result = ask_page(
                     pdf_bytes,
@@ -325,12 +373,15 @@ if file:
                     question or "Explain the diagrams on this page.",
                     lang,
                 )
+
                 st.sidebar.write(result)
+
             except Exception as e:
                 st.sidebar.error(f"Error: {e}")
 
     # Teach me this page
     if st.sidebar.button("Teach me this page"):
+
         try:
             result = ask_page(
                 pdf_bytes,
@@ -341,7 +392,9 @@ if file:
                 ),
                 lang,
             )
+
             st.sidebar.write(result)
+
         except Exception as e:
             st.sidebar.error(f"Error: {e}")
 
