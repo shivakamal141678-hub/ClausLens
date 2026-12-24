@@ -13,20 +13,30 @@
 html, body {
   margin: 0;
   padding: 0;
+  width: 100%;
+  overflow: hidden;
   font-family: sans-serif;
 }
 
 #wrap {
   position: relative;
   width: 100%;
-  height: 75vh;
-  min-height: 350px;
+  max-width: 100%;
+  height: min(78vh, 900px);
+  min-height: 420px;
   overflow: auto;
   background: #eee;
   touch-action: none;
   overscroll-behavior: contain;
   -webkit-overflow-scrolling: touch;
   scrollbar-width: thin;
+}
+
+@media (max-width: 600px) {
+  #wrap {
+    height: min(75vh, 800px);
+    min-height: 380px;
+  }
 }
 
 #stage {
