@@ -76,8 +76,10 @@ html, body {
     cursor: text;
     transform-origin: 0 0;
 }
-
 #topbar {
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.25s ease, transform 0.25s ease;
     position: absolute;
     z-index: 20;
     top: 10px;
@@ -95,6 +97,10 @@ html, body {
     white-space: nowrap;
 }
 
+#topbar.visible {
+    opacity: 1;
+    pointer-events: auto;
+}
 #pageCount {
     font-weight: 600;
     min-width: 48px;
@@ -226,6 +232,17 @@ let gesture = null;
 let suppressClick = false;
 let eventCounter = 0;
 let lastTap = 0;
+let controlsTimer;
+
+function showControls() {
+    $("#topbar").classList.add("visible");
+
+    clearTimeout(controlsTimer);
+
+    controlsTimer = setTimeout(() => {
+        $("#topbar").classList.remove("visible");
+    }, 2000);
+}
 
 const send = (type, data = {}) => {
     parent.postMessage({
@@ -593,6 +610,8 @@ viewer.addEventListener("pointerup", e => {
         const threshold = Math.max(65, viewer.clientWidth * 0.16);
 
         if (Math.abs(dx) > threshold) {
+          showControls();
+
             const nextPage =
                 (args.page || 1) + (dx < 0 ? 1 : -1);
 
