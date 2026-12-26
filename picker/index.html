@@ -1,4 +1,3 @@
-
 <!DOCTYPE html>
 <html>
 <head>
@@ -254,7 +253,7 @@ const send = (type, data = {}) => {
 
 function resizeFrame() {
     send("streamlit:setFrameHeight", {
-        height: Math.max(420, Math.round(window.innerHeight))
+        height: Math.max(190, window.screen.height - 270)
     });
 }
 
