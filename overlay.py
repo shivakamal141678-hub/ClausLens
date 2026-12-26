@@ -47,7 +47,11 @@ def overlay_pdf(img, fields, values, user=None):
         v = str(v) if v else ""
         if not v:
             continue
-       
+        # hide printed placeholder text, only on light backgrounds
+        rect = (int(left) + 3, int(top) + 3, int(left + w) - 3, int(top + h * 0.85))
+        if rect[2] - rect[0] > 4 and rect[3] - rect[1] > 4:
+            if ImageStat.Stat(img.crop(rect).convert("L")).median[0] > 225:
+                d.rectangle(rect, fill=(255, 255, 255))
         start = max(10, int(min(h * 0.55, W * 0.022)))
         size = start
         font = _font(size)
