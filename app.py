@@ -21,7 +21,9 @@ if not st.user.is_logged_in:
     st.stop()
 
 USER = st.user.email
+
 os.makedirs("users", exist_ok=True)
+
 PROFILE_FILE = f"users/{USER}.profile.json"
 
 st.sidebar.caption(f"Logged in as {USER}")
@@ -43,6 +45,7 @@ MODEL = "gemini-3.5-flash-lite"
 DAILY_LIMIT = 20
 
 
+# ---------- Standard profile fields ----------
 STANDARD = {
     "full_name": "Full name",
     "father_name": "Father's name",
@@ -65,13 +68,110 @@ STANDARD = {
 }
 
 
-# ---------- Profile ----------
+# ---------- Profile aliases ----------
+PROFILE_ALIASES = {
+    "full_name": [
+        "name",
+        "full name",
+        "applicant name",
+        "name of applicant",
+        "candidate name",
+        "applicant full name",
+    ],
+    "father_name": [
+        "father name",
+        "father's name",
+        "name of father",
+        "father full name",
+    ],
+    "mother_name": [
+        "mother name",
+        "mother's name",
+        "name of mother",
+    ],
+    "spouse_name": [
+        "spouse name",
+        "husband name",
+        "wife name",
+    ],
+    "date_of_birth": [
+        "date of birth",
+        "dob",
+        "birth date",
+    ],
+    "gender": [
+        "gender",
+        "sex",
+    ],
+    "age": [
+        "age",
+    ],
+    "phone": [
+        "phone",
+        "mobile",
+        "mobile number",
+        "phone number",
+        "contact number",
+        "applicant mobile number",
+    ],
+    "alt_phone": [
+        "alternate phone",
+        "alternative mobile",
+        "alternate mobile number",
+    ],
+    "email": [
+        "email",
+        "email address",
+    ],
+    "address": [
+        "address",
+        "residential address",
+        "permanent address",
+        "present address",
+    ],
+    "village_town": [
+        "village",
+        "town",
+        "village town",
+    ],
+    "mandal": [
+        "mandal",
+        "taluk",
+        "taluka",
+    ],
+    "district": [
+        "district",
+    ],
+    "state": [
+        "state",
+    ],
+    "pincode": [
+        "pincode",
+        "pin code",
+        "postal code",
+    ],
+    "occupation": [
+        "occupation",
+        "profession",
+    ],
+    "education": [
+        "education",
+        "qualification",
+        "educational qualification",
+    ],
+}
+
+
+# ---------- Profile functions ----------
 def load_profile():
     p = {}
 
     if os.path.exists(PROFILE_FILE):
-        with open(PROFILE_FILE, encoding="utf-8") as f:
-            p = json.load(f)
+        try:
+            with open(PROFILE_FILE, encoding="utf-8") as f:
+                p = json.load(f)
+        except (json.JSONDecodeError, OSError):
+            p = {}
 
     if "name" in p and not p.get("full_name"):
         p["full_name"] = p.pop("name")
@@ -116,100 +216,43 @@ def pretty(k):
     return STANDARD.get(k, k.replace("_", " ").title())
 
 
-# ---------- Local profile matching ----------
+def normalise_label(value):
+    return re.sub(r"[^a-z0-9]", "", str(value).lower())
+
+
+# ---------- Convert form labels to profile keys ----------
+def canonical_profile_key(field_name):
+    label = normalise_label(field_name)
+
+    for key, aliases in PROFILE_ALIASES.items():
+
+        if label == normalise_label(key):
+            return key
+
+        if any(
+            label == normalise_label(alias)
+            for alias in aliases
+        ):
+            return key
+
+    return to_key(field_name)
+
+
+# ---------- Match saved profile locally ----------
 def match_saved_value(field_name, profile):
+    key = canonical_profile_key(field_name)
 
-    def normalise(s):
-        return re.sub(r"[^a-z0-9]", "", str(s).lower())
+    value = profile.get(key, "")
 
-    label = normalise(field_name)
+    if value:
+        return value
 
-    aliases = {
-        "full_name": [
-            "name",
-            "applicant name",
-            "full name",
-            "name of applicant",
-            "candidate name",
-        ],
-        "father_name": [
-            "father name",
-            "father's name",
-            "name of father",
-        ],
-        "mother_name": [
-            "mother name",
-            "mother's name",
-            "name of mother",
-        ],
-        "spouse_name": [
-            "spouse name",
-            "husband name",
-            "wife name",
-        ],
-        "date_of_birth": [
-            "date of birth",
-            "dob",
-            "birth date",
-        ],
-        "gender": ["gender", "sex"],
-        "age": ["age"],
-        "phone": [
-            "phone",
-            "mobile",
-            "mobile number",
-            "phone number",
-            "contact number",
-        ],
-        "alt_phone": [
-            "alternate phone",
-            "alternative mobile",
-        ],
-        "email": [
-            "email",
-            "email address",
-        ],
-        "address": [
-            "address",
-            "residential address",
-            "permanent address",
-        ],
-        "village_town": [
-            "village",
-            "town",
-            "village town",
-        ],
-        "mandal": [
-            "mandal",
-            "taluk",
-            "taluka",
-        ],
-        "district": ["district"],
-        "state": ["state"],
-        "pincode": [
-            "pincode",
-            "pin code",
-            "postal code",
-        ],
-        "occupation": [
-            "occupation",
-            "profession",
-        ],
-        "education": [
-            "education",
-            "qualification",
-        ],
-    }
+    # Check older custom profile fields.
+    label = normalise_label(field_name)
 
-    for key, names in aliases.items():
-        if label in [normalise(name) for name in names]:
-            value = profile.get(key, "")
-            return value or None
-
-    # Exact matching for custom profile fields.
-    for key, value in profile.items():
-        if value and normalise(key) == label:
-            return value
+    for old_key, old_value in profile.items():
+        if old_value and normalise_label(old_key) == label:
+            return old_value
 
     return None
 
@@ -234,12 +277,12 @@ def ask_gemini(contents):
         "Google is busy right now. Wait a minute, "
         "then refresh the page and upload again."
     )
+
     st.stop()
 
 
 # ---------- Progress circle ----------
 def circle_html(pct, missing):
-
     color = (
         "#e5484d" if pct < 40
         else "#f5a524" if pct < 80
@@ -266,6 +309,7 @@ profile = load_profile()
 
 # ---------- Sidebar ----------
 st.sidebar.header("My details (saved once)")
+
 progress_box = st.sidebar.empty()
 
 for k in list(profile.keys()):
@@ -275,15 +319,27 @@ for k in list(profile.keys()):
         key=f"p_{k}",
     )
 
+
 st.sidebar.caption("Add a detail (value can be empty for now)")
 
-new_k = st.sidebar.text_input("Detail name", key="new_k")
-new_v = st.sidebar.text_input("Its value", key="new_v")
+new_k = st.sidebar.text_input(
+    "Detail name",
+    key="new_k",
+)
+
+new_v = st.sidebar.text_input(
+    "Its value",
+    key="new_v",
+)
+
 
 if st.sidebar.button("Add / Save details"):
 
     if new_k.strip():
-        profile[to_key(new_k)] = new_v.strip()
+        key = to_key(new_k)
+        profile[key] = new_v.strip()
+
+        st.session_state[f"p_{key}"] = new_v.strip()
 
     save_profile(profile)
 
@@ -293,6 +349,7 @@ if st.sidebar.button("Add / Save details"):
 
 
 bulk_add_ui(profile, save_profile, to_key, STANDARD)
+
 photo_ui(USER)
 
 
@@ -376,21 +433,23 @@ Keep labels short and coordinates accurate.
             ])
 
         try:
-
             fields = json.loads(resp.text)
 
             if not isinstance(fields, list):
                 raise ValueError("Invalid form response")
 
-            # Fill saved values locally without sending
-            # the user's profile to Gemini.
             for f in fields:
 
                 if not isinstance(f, dict):
                     raise ValueError("Invalid field")
 
+                f["field_en"] = str(f.get("field_en", "Unknown field"))
+
+                if f["field_en"] == "Unknown field":
+                    raise ValueError("Missing field label")
+
                 f["value"] = match_saved_value(
-                    f.get("field_en", ""),
+                    f["field_en"],
                     profile,
                 )
 
@@ -433,18 +492,33 @@ Keep labels short and coordinates accurate.
             re.I,
         )
 
-        if f["type"] == "text" and val.strip() and not sensitive:
-            to_remember[to_key(f["field_en"])] = val.strip()
+        if (
+            f["type"] in ("text", "number", "date")
+            and val.strip()
+            and not sensitive
+        ):
+            key_name = canonical_profile_key(
+                f["field_en"]
+            )
+
+            to_remember[key_name] = val.strip()
 
 
-    # ---------- Remember answers ----------
+    # ---------- Save answers ----------
     if st.button("Remember these answers for next time"):
 
         profile.update(to_remember)
+
+        # Synchronise sidebar widget state.
+        # Prevents saved values being overwritten
+        # during a future Streamlit rerun.
+        for key_name, value in to_remember.items():
+            st.session_state[f"p_{key_name}"] = value
+
         save_profile(profile)
 
         st.success(
-            "Saved. Refresh the page to see them in the sidebar."
+            f"Saved {len(to_remember)} details to your profile."
         )
 
 
@@ -463,7 +537,6 @@ Keep labels short and coordinates accurate.
     preview = None
 
     try:
-
         pdf_bytes, preview = overlay_pdf(
             img,
             st.session_state["fields"],
@@ -486,7 +559,6 @@ Keep labels short and coordinates accurate.
         )
 
     except Exception as e:
-
         st.error(
             f"Could not place answers on the form: {e}"
         )
