@@ -74,7 +74,8 @@ client = genai.Client(api_key=api_key)
 # ==================================================
 # SUPABASE
 # ==================================================
-
+st.write("URL loaded:", bool(st.secrets.get("SUPABASE_URL")))
+st.write("Key loaded:", bool(st.secrets.get("SUPABASE_SERVICE_KEY")))
 if (
     not st.secrets.get("SUPABASE_URL")
     or not st.secrets.get("SUPABASE_SERVICE_KEY")
