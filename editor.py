@@ -226,7 +226,7 @@ if f:
     uploaded_pdf_bytes = f.getvalue()
     uploaded_pdf_hash = hashlib.sha256(uploaded_pdf_bytes).hexdigest()
 
-        if st.session_state.get("upload_hash") != uploaded_pdf_hash or "pdf" not in st.session_state:
+    if st.session_state.get("upload_hash") != uploaded_pdf_hash or "pdf" not in st.session_state:
         st.session_state.upload_hash = uploaded_pdf_hash
         st.session_state.name = f.name
         st.session_state.pdf = uploaded_pdf_bytes
@@ -359,7 +359,7 @@ if f:
     W, H = ppage.rect.width, ppage.rect.height
     boxes = [[r.x0 / W, r.y0 / H, r.x1 / W, r.y1 / H] for r in rects]
 
-    
+
     png = ppage.get_pixmap(dpi=110).tobytes("png")
 
 
