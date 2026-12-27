@@ -17,20 +17,69 @@ picker = declare("picker", path="picker")
 # ---------------------------------
 # AI: Explain selected words
 # ---------------------------------
-@st.cache_data(show_spinner=False)
+# ---------------------------------
+# AI: Explain selected words
+# ---------------------------------
+@st.cache_data(
+    show_spinner=False,
+    ttl=60 * 60 * 24 * 30,
+    max_entries=1000,
+)
 def explain(word, sentence, lang):
     client = genai.Client()
 
     reply = client.models.generate_content(
         model="gemini-3.1-flash-lite",
         contents=(
-            f"Explain '{word}' from this text: '{sentence}'. "
-            f"If it's a formula, say what it does and what each "
-            f"symbol means. Reply only in simple {lang}, max 5 lines."
+            f"Explain '{word}' using this context: '{sentence}'. "
+            f"If it is a formula, explain what it does and its symbols. "
+            f"Use simple {lang}. Maximum 3 short lines."
+        ),
+        config=types.GenerateContentConfig(
+            max_output_tokens=120,
+            temperature=0.2,
         ),
     )
 
-    return reply.text
+    return reply.text or "No explanation generated."
+
+
+# ---------------------------------
+# AI: Explain or teach a PDF page
+# ---------------------------------
+@st.cache_data(
+    show_spinner="Reading the page...",
+    ttl=60 * 60 * 24,
+    max_entries=20,
+)
+def ask_page(pdf_bytes, page, question, lang):
+    writer = PdfWriter()
+    writer.add_page(
+        PdfReader(io.BytesIO(pdf_bytes)).pages[page - 1]
+    )
+
+    one = io.BytesIO()
+    writer.write(one)
+
+    client = genai.Client()
+
+    reply = client.models.generate_content(
+        model="gemini-3.1-flash-lite",
+        contents=[
+            types.Part.from_bytes(
+                data=one.getvalue(),
+                mime_type="application/pdf",
+            ),
+            f"{question} Reply in simple {lang}.",
+        ],
+        config=types.GenerateContentConfig(
+            max_output_tokens=350,
+            temperature=0.2,
+        ),
+    )
+
+    return reply.text or "No explanation generated."
+
 
 
 # ---------------------------------
