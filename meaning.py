@@ -1,8 +1,12 @@
-
 from comp import declare
 import base64
 import hashlib
 import io
+import threading
+import unicodedata
+from collections import OrderedDict
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
 import streamlit as st
 import streamlit.components.v1 as components
@@ -15,100 +19,228 @@ picker = declare("picker", path="picker")
 
 
 # ---------------------------------
+# Settings
+# ---------------------------------
+MODEL = "gemini-3.1-flash-lite"
+LIMITS = {"word": 45, "diagram": 4}
+CACHE_SIZE = {"word": 5000, "diagram": 500}
+IST = ZoneInfo("Asia/Kolkata")
+
+
+# ---------------------------------
+# Shared cache and daily counters
+# (in memory: lost on restart or redeploy)
+# ---------------------------------
+class Store:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.cache = {kind: OrderedDict() for kind in LIMITS}
+        self.used = {}      # (day, email, kind) -> successful generations
+        self.pending = {}   # (day, email, kind) -> calls still running
+        # Stops two users paying for the same explanation at the same time
+        self.key_locks = [threading.Lock() for _ in range(64)]
+
+    def get(self, kind, key):
+        with self.lock:
+            value = self.cache[kind].get(key)
+            if value is not None:
+                self.cache[kind].move_to_end(key)
+            return value
+
+    def key_lock(self, key):
+        return self.key_locks[int(key[:8], 16) % len(self.key_locks)]
+
+    def reserve(self, kind, email):
+        """Hold one credit while Gemini runs. Returns None if none are left."""
+        today = datetime.now(IST).date()
+        slot = (today, email, kind)
+        with self.lock:
+            # Drop counters from earlier days
+            for old in [k for k in self.used if k[0] < today]:
+                del self.used[old]
+            total = self.used.get(slot, 0) + self.pending.get(slot, 0)
+            if total >= LIMITS[kind]:
+                return None
+            self.pending[slot] = self.pending.get(slot, 0) + 1
+            return slot
+
+    def finish(self, kind, key, slot, value):
+        """value=None means the call failed, so no credit is used."""
+        with self.lock:
+            self.pending[slot] -= 1
+            if not self.pending[slot]:
+                del self.pending[slot]
+            if value is not None:
+                self.cache[kind][key] = value
+                if len(self.cache[kind]) > CACHE_SIZE[kind]:
+                    self.cache[kind].popitem(last=False)
+                self.used[slot] = self.used.get(slot, 0) + 1
+
+    def remaining(self, kind, email):
+        slot = (datetime.now(IST).date(), email, kind)
+        with self.lock:
+            return max(0, LIMITS[kind] - self.used.get(slot, 0))
+
+
+@st.cache_resource
+def get_store():
+    return Store()
+
+
+class LimitReached(Exception):
+    pass
+
+
+class LoginNeeded(Exception):
+    pass
+
+
+def get_email():
+    email = getattr(st.user, "email", None)
+    return email.strip().lower() if email else None
+
+
+def cached_or_generate(kind, key, call):
+    """Cache first. Only a cache miss checks credits and calls Gemini."""
+    store = get_store()
+
+    value = store.get(kind, key)
+    if value is not None:
+        return value
+
+    email = get_email()
+    if not email:
+        raise LoginNeeded("Please log in with Google to get new explanations.")
+
+    with store.key_lock(key):
+        # Someone else may have generated it while we were waiting
+        value = store.get(kind, key)
+        if value is not None:
+            return value
+
+        slot = store.reserve(kind, email)
+        if slot is None:
+            name = "word" if kind == "word" else "diagram"
+            raise LimitReached(
+                f"You've used all {LIMITS[kind]} new {name} explanations for today. "
+                "Saved explanations still work. Resets at midnight IST."
+            )
+
+        result = None
+        try:
+            text = call()
+            if not text or not text.strip():
+                raise ValueError("Gemini returned an empty answer. No credit used.")
+            result = text.strip()
+        finally:
+            store.finish(kind, key, slot, result)
+
+        return result
+
+
+# ---------------------------------
+# Cache keys
+# ---------------------------------
+def tidy(text):
+    return " ".join(unicodedata.normalize("NFC", text or "").split())
+
+
+def tidy_word(word):
+    word = tidy(word)
+    bare = word.strip(".,;:!?\"'“”‘’")
+    # Ignore case and punctuation for ordinary words only.
+    # Symbols such as M/m or US/us stay different.
+    if bare.isalpha() and (bare.islower() or bare.istitle()) and len(bare) > 1:
+        return bare.casefold()
+    return word
+
+
+def make_key(*parts):
+    return hashlib.sha256("\x1f".join(map(str, parts)).encode("utf-8")).hexdigest()
+
+
+def short_context(word, sentence, limit=600):
+    """Very long context costs tokens, so keep the part around the word."""
+    sentence = tidy(sentence)
+    if len(sentence) <= limit:
+        return sentence
+    at = max(0, sentence.casefold().find(tidy(word).casefold()))
+    start = max(0, at - limit // 2)
+    return sentence[start:start + limit]
+
+
+# ---------------------------------
 # AI: Explain selected words
 # ---------------------------------
-# ---------------------------------
-# AI: Explain selected words
-# ---------------------------------
-@st.cache_data(
-    show_spinner=False,
-    ttl=60 * 60 * 24 * 30,
-    max_entries=1000,
-)
+def word_key(word, sentence, lang):
+    context = short_context(word, sentence)
+    return make_key(MODEL, tidy_word(word), context.casefold(), lang)
+
+
 def explain(word, sentence, lang):
-    client = genai.Client()
+    context = short_context(word, sentence)
 
-    reply = client.models.generate_content(
-        model="gemini-3.1-flash-lite",
-        contents=(
-            f"Explain '{word}' using this context: '{sentence}'. "
-            f"If it is a formula, explain what it does and its symbols. "
-            f"Use simple {lang}. Maximum 3 short lines."
-        ),
-        config=types.GenerateContentConfig(
-            max_output_tokens=120,
-            temperature=0.2,
-        ),
-    )
-
-    return reply.text or "No explanation generated."
-
-
-# ---------------------------------
-# AI: Explain or teach a PDF page
-# ---------------------------------
-@st.cache_data(
-    show_spinner="Reading the page...",
-    ttl=60 * 60 * 24,
-    max_entries=20,
-)
-def ask_page(pdf_bytes, page, question, lang):
-    writer = PdfWriter()
-    writer.add_page(
-        PdfReader(io.BytesIO(pdf_bytes)).pages[page - 1]
-    )
-
-    one = io.BytesIO()
-    writer.write(one)
-
-    client = genai.Client()
-
-    reply = client.models.generate_content(
-        model="gemini-3.1-flash-lite",
-        contents=[
-            types.Part.from_bytes(
-                data=one.getvalue(),
-                mime_type="application/pdf",
+    def call():
+        client = genai.Client()
+        reply = client.models.generate_content(
+            model=MODEL,
+            contents=(
+                f"Explain '{tidy(word)}' using this context: '{context}'. "
+                f"If it is a formula, explain what it does and its symbols. "
+                f"Use simple {lang}. Maximum 3 short lines."
             ),
-            f"{question} Reply in simple {lang}.",
-        ],
-        config=types.GenerateContentConfig(
-            max_output_tokens=350,
-            temperature=0.2,
-        ),
-    )
-
-    return reply.text or "No explanation generated."
-
-
-
-# ---------------------------------
-# AI: Explain or teach a PDF page
-# ---------------------------------
-@st.cache_data(show_spinner="Reading the page...")
-def ask_page(pdf_bytes, page, question, lang):
-    writer = PdfWriter()
-    writer.add_page(
-        PdfReader(io.BytesIO(pdf_bytes)).pages[page - 1]
-    )
-
-    one = io.BytesIO()
-    writer.write(one)
-
-    client = genai.Client()
-
-    reply = client.models.generate_content(
-        model="gemini-3.1-flash-lite",
-        contents=[
-            types.Part.from_bytes(
-                data=one.getvalue(),
-                mime_type="application/pdf",
+            config=types.GenerateContentConfig(
+                max_output_tokens=250,
+                temperature=0.2,
             ),
-            f"{question} Reply in simple {lang}.",
-        ],
-    )
+        )
+        return reply.text
 
-    return reply.text
+    return cached_or_generate("word", word_key(word, sentence, lang), call)
+
+
+# ---------------------------------
+# AI: Explain diagrams on a PDF page
+# ---------------------------------
+def diagram_key(file_id, page, question, lang):
+    return make_key(MODEL, file_id, page, tidy(question).casefold(), lang)
+
+
+def explain_diagram(pdf_bytes, file_id, page, question, lang):
+    def call():
+        writer = PdfWriter()
+        writer.add_page(PdfReader(io.BytesIO(pdf_bytes)).pages[page - 1])
+        one = io.BytesIO()
+        writer.write(one)
+
+        prompt = (
+            "Explain only the diagrams, charts, images or other visual content "
+            "on this page. Do not teach or summarise the rest of the page. "
+            "If there is no visual content, say so in one line. "
+        )
+        if tidy(question):
+            prompt += f"The reader asks about the visuals: {tidy(question)[:300]} "
+        prompt += f"Reply in simple {lang}, in at most 8 short lines."
+
+        client = genai.Client()
+        reply = client.models.generate_content(
+            model=MODEL,
+            contents=[
+                types.Part.from_bytes(
+                    data=one.getvalue(),
+                    mime_type="application/pdf",
+                ),
+                prompt,
+            ],
+            config=types.GenerateContentConfig(
+                max_output_tokens=600,
+                temperature=0.2,
+            ),
+        )
+        return reply.text
+
+    key = diagram_key(file_id, page, question, lang)
+    return cached_or_generate("diagram", key, call)
 
 
 # ---------------------------------
@@ -116,14 +248,14 @@ def ask_page(pdf_bytes, page, question, lang):
 # ---------------------------------
 st.markdown("""
 <style>
+<style>
 .block-container {
     max-width: 100% !important;
-    padding: 0.6rem 4px 1rem !important;
+    padding: 2rem 4px 0 !important;
 }
-
-header[data-testid="stHeader"] {
-    height: 2rem;
-}
+header[data-testid="stHeader"] { height: 2rem; }
+.block-container [data-testid="stVerticalBlock"] { gap: 0.25rem; }
+</style>
 </style>
 """, unsafe_allow_html=True)
 
@@ -290,6 +422,8 @@ html, body {
         animation: none;
     }
 }
+.brand { zoom: 0.55; }
+.tagline { display: none; }
 </style>
 </head>
 
@@ -311,7 +445,7 @@ html, body {
 </div>
 </body>
 </html>
-""", height=82, scrolling=False)
+""", height=44, scrolling=False)
 
 
 # ---------------------------------
@@ -326,6 +460,9 @@ lang = st.sidebar.radio(
     "Meaning in",
     ["English", "Telugu", "Hindi"],
 )
+
+# Filled at the end, so the numbers include this run
+usage_box = st.sidebar.empty()
 
 
 # ---------------------------------
@@ -346,6 +483,7 @@ if file:
         st.session_state.wh_word = ""
         st.session_state.wh_sentence = ""
         st.session_state.wh_last_event = None
+        st.session_state.wh_failed = None
 
     # Read PDF viewer events
     event = st.session_state.get("picker")
@@ -374,6 +512,8 @@ if file:
                 st.session_state.wh_sentence = event.get(
                     "sentence", ""
                 )
+                # Selecting a word again retries a failed call
+                st.session_state.wh_failed = None
 
     # Current page
     page = min(
@@ -389,10 +529,20 @@ if file:
     meaning = ""
 
     if word:
-        try:
-            meaning = explain(word, sentence, lang)
-        except Exception as e:
-            meaning = f"Error: {e}"
+        key = word_key(word, sentence, lang)
+        failed = st.session_state.get("wh_failed")
+
+        if failed and failed[0] == key:
+            # Don't call Gemini again on every rerun after an error
+            meaning = get_store().get("word", key) or failed[1]
+        else:
+            try:
+                meaning = explain(word, sentence, lang)
+            except (LimitReached, LoginNeeded) as e:
+                meaning = str(e)
+            except Exception as e:
+                meaning = f"Error: {e}"
+                st.session_state.wh_failed = (key, meaning)
 
     # PDF viewer
     pdf = base64.b64encode(pdf_bytes).decode("ascii")
@@ -410,42 +560,49 @@ if file:
     if st.sidebar.toggle("Explain diagrams"):
 
         question = st.sidebar.text_input(
-            "Ask about this page (optional)"
+            "Ask about this page (optional)",
+            max_chars=300,
         )
 
-        if st.sidebar.button("Explain this page"):
+        # A saved explanation is shown straight away, for free
+        result = get_store().get(
+            "diagram",
+            diagram_key(file_id, page, question, lang),
+        )
+
+        if result is None and st.sidebar.button("Explain this page"):
 
             try:
-                result = ask_page(
-                    pdf_bytes,
-                    page,
-                    question or "Explain the diagrams on this page.",
-                    lang,
-                )
+                with st.sidebar:
+                    with st.spinner("Reading the page..."):
+                        result = explain_diagram(
+                            pdf_bytes, file_id, page, question, lang
+                        )
 
-                st.sidebar.write(result)
+            except (LimitReached, LoginNeeded) as e:
+                st.sidebar.warning(str(e))
 
             except Exception as e:
                 st.sidebar.error(f"Error: {e}")
 
-    # Teach me this page
-    if st.sidebar.button("Teach me this page"):
-
-        try:
-            result = ask_page(
-                pdf_bytes,
-                page,
-                (
-                    "Explain this page in 3 simple points, "
-                    "then ask me 2 questions to check I understood."
-                ),
-                lang,
-            )
-
+        if result:
             st.sidebar.write(result)
-
-        except Exception as e:
-            st.sidebar.error(f"Error: {e}")
 
 else:
     st.info("Upload a PDF using the sidebar to start reading.")
+
+
+# ---------------------------------
+# Remaining daily usage
+# ---------------------------------
+email = get_email()
+
+if email:
+    words_left = get_store().remaining("word", email)
+    diagrams_left = get_store().remaining("diagram", email)
+    usage_box.caption(
+        f"Left today: {words_left}/{LIMITS['word']} words · "
+        f"{diagrams_left}/{LIMITS['diagram']} diagrams"
+    )
+else:
+    usage_box.warning("Log in with Google to get new explanations.")
