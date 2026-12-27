@@ -7,6 +7,7 @@ import json
 import os
 import re
 import time
+import traceback
 from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
@@ -22,7 +23,93 @@ from details import bulk_add_ui
 
 
 # ==================================================
-# GOOGLE LOGIN
+# CONFIGURATION
+# ==================================================
+
+IST = ZoneInfo("Asia/Kolkata")
+
+MODEL = "gemini-3.5-flash-lite"
+
+MONTHLY_CREDITS = 1
+DAILY_ATTEMPTS = 20
+
+USED_MESSAGE = (
+    "You've used your new form detection credit for this month. "
+    "You can still reuse saved forms and your personal profile "
+    "details without limits."
+)
+
+STANDARD = {
+    "full_name": "Full name",
+    "father_name": "Father's name",
+    "mother_name": "Mother's name",
+    "spouse_name": "Spouse's name",
+    "date_of_birth": "Date of birth",
+    "gender": "Gender",
+    "age": "Age",
+    "phone": "Phone",
+    "alt_phone": "Alternate phone",
+    "email": "Email",
+    "address": "Address",
+    "village_town": "Village / town",
+    "mandal": "Mandal",
+    "district": "District",
+    "state": "State",
+    "pincode": "Pincode",
+    "occupation": "Occupation",
+    "education": "Education",
+}
+
+PROFILE_ALIASES = {
+    "full_name": [
+        "name", "full name", "applicant name",
+        "name of applicant", "candidate name",
+        "applicant full name",
+    ],
+    "father_name": [
+        "father name", "father's name",
+        "name of father", "father full name",
+    ],
+    "mother_name": [
+        "mother name", "mother's name", "name of mother",
+    ],
+    "spouse_name": [
+        "spouse name", "husband name", "wife name",
+    ],
+    "date_of_birth": [
+        "date of birth", "dob", "birth date",
+    ],
+    "gender": ["gender", "sex"],
+    "age": ["age"],
+    "phone": [
+        "phone", "mobile", "mobile number",
+        "phone number", "contact number",
+        "applicant mobile number",
+    ],
+    "alt_phone": [
+        "alternate phone", "alternative mobile",
+        "alternate mobile number",
+    ],
+    "email": ["email", "email address"],
+    "address": [
+        "address", "residential address",
+        "permanent address", "present address",
+    ],
+    "village_town": ["village", "town", "village town"],
+    "mandal": ["mandal", "taluk", "taluka"],
+    "district": ["district"],
+    "state": ["state"],
+    "pincode": ["pincode", "pin code", "postal code"],
+    "occupation": ["occupation", "profession"],
+    "education": [
+        "education", "qualification",
+        "educational qualification",
+    ],
+}
+
+
+# ==================================================
+# LOGIN
 # ==================================================
 
 if not st.user.is_logged_in:
@@ -43,21 +130,8 @@ if st.sidebar.button("Log out"):
 
 
 # ==================================================
-# CONFIGURATION
+# API CONFIGURATION
 # ==================================================
-
-IST = ZoneInfo("Asia/Kolkata")
-
-MODEL = "gemini-3.5-flash-lite"
-
-MONTHLY_CREDITS = 1
-DAILY_ATTEMPTS = 20
-
-USED_MESSAGE = (
-    "You've used your new form detection credit for this month. "
-    "You can still reuse saved forms and your personal profile "
-    "details without limits."
-)
 
 api_key = (
     st.secrets.get("GEMINI_API_KEY")
@@ -94,6 +168,10 @@ def get_db():
 db = get_db()
 
 
+# ==================================================
+# DATABASE HELPERS
+# ==================================================
+
 def today_ist():
     return datetime.now(IST).date()
 
@@ -126,7 +204,9 @@ def load_account():
         )
 
     if not rows:
-        raise RuntimeError("Could not create or load user account.")
+        raise RuntimeError(
+            "Could not create or load user account."
+        )
 
     return rows[0]
 
@@ -135,11 +215,15 @@ account = load_account()
 
 
 # ==================================================
-# BILLING AND CREDITS
+# BILLING
 # ==================================================
 
 def add_months(start, months):
-    year, month = divmod(start.month - 1 + months, 12)
+    year, month = divmod(
+        start.month - 1 + months,
+        12,
+    )
+
     year += start.year
     month += 1
 
@@ -152,7 +236,10 @@ def add_months(start, months):
 
 
 def period_start():
-    start = date.fromisoformat(account["billing_start"])
+    start = date.fromisoformat(
+        account["billing_start"]
+    )
+
     today = today_ist()
 
     months = (
@@ -163,12 +250,15 @@ def period_start():
     if add_months(start, months) > today:
         months -= 1
 
-    return add_months(start, max(0, months))
+    return add_months(
+        start,
+        max(0, months),
+    )
 
 
 def is_subscribed():
     # Temporary testing mode.
-    # Enable subscription checks after Razorpay integration.
+    # Enable subscription checks after payment integration.
     if not st.secrets.get("REQUIRE_SUBSCRIPTION", False):
         return True
 
@@ -185,13 +275,19 @@ def credits_left():
         db.table("detections")
         .select("id")
         .eq("user_email", DB_USER)
-        .eq("period_start", period_start().isoformat())
+        .eq(
+            "period_start",
+            period_start().isoformat(),
+        )
         .eq("status", "used")
         .execute()
         .data
     )
 
-    return max(0, MONTHLY_CREDITS - len(used))
+    return max(
+        0,
+        MONTHLY_CREDITS - len(used),
+    )
 
 
 def reserve_credit():
@@ -205,9 +301,12 @@ def reserve_credit():
         },
     ).execute()
 
-    data = result.data or []
+    data = result.data
 
-    return data[0] if data else None
+    if isinstance(data, list):
+        return data[0] if data else None
+
+    return data
 
 
 def release_credit(detection_id):
@@ -222,7 +321,7 @@ def release_credit(detection_id):
 
 
 # ==================================================
-# FORM IMAGE FINGERPRINTING
+# IMAGE FINGERPRINTING
 # ==================================================
 
 def shrink_gray(img):
@@ -236,7 +335,10 @@ def fingerprint(img):
 
     orb = cv2.ORB_create(nfeatures=2500)
 
-    points, desc = orb.detectAndCompute(gray, None)
+    points, desc = orb.detectAndCompute(
+        gray,
+        None,
+    )
 
     if desc is None or len(points) < 150:
         return None
@@ -283,11 +385,6 @@ def grid_cells(xy, w, h):
 
 
 def compare(new, saved):
-    """
-    Compare two fingerprints.
-    Returns score and perspective transformation matrix.
-    """
-
     new_xy, new_desc = unpack(new)
     old_xy, old_desc = unpack(saved)
 
@@ -368,65 +465,15 @@ def compare(new, saved):
     return len(inliers), matrix
 
 
-# ==================================================
-# FIND SAVED FORM TEMPLATE
-# ==================================================
-
-def find_template(file_hash, fp):
-
-    rows = (
-        db.table("form_templates")
-        .select("*")
-        .eq("user_email", DB_USER)
-        .order("created_at", desc=True)
-        .execute()
-        .data
-    )
-
-    # Exact image match.
-    for row in rows:
-        if row["image_hash"] == file_hash:
-            return row, None
-
-    best_score = 0
-    best_row = None
-    best_matrix = None
-
-    # Similarity matching.
-    if fp is not None:
-
-        for row in rows:
-
-            saved_fp = row.get("fingerprint")
-
-            if not saved_fp:
-                continue
-
-            try:
-                score, matrix = compare(fp, saved_fp)
-
-                if score > best_score:
-                    best_score = score
-                    best_row = row
-                    best_matrix = matrix
-
-            except Exception as e:
-                print("Template comparison error:", e)
-                continue
-
-    return best_row, best_matrix
-
-
 def align(img, fp, saved, matrix):
-    """
-    Align a photographed form with its saved template.
-    """
-
     scale = min(
         2.0,
         max(
             1.0,
-            max(img.size) / max(saved["w"], saved["h"]),
+            max(img.size) / max(
+                saved["w"],
+                saved["h"],
+            ),
         ),
     )
 
@@ -458,159 +505,63 @@ def align(img, fp, saved, matrix):
 
 
 # ==================================================
-# STANDARD PROFILE FIELDS
+# SAVED TEMPLATES
 # ==================================================
 
-STANDARD = {
-    "full_name": "Full name",
-    "father_name": "Father's name",
-    "mother_name": "Mother's name",
-    "spouse_name": "Spouse's name",
-    "date_of_birth": "Date of birth",
-    "gender": "Gender",
-    "age": "Age",
-    "phone": "Phone",
-    "alt_phone": "Alternate phone",
-    "email": "Email",
-    "address": "Address",
-    "village_town": "Village / town",
-    "mandal": "Mandal",
-    "district": "District",
-    "state": "State",
-    "pincode": "Pincode",
-    "occupation": "Occupation",
-    "education": "Education",
-}
+def find_template(file_hash, fp):
+    rows = (
+        db.table("form_templates")
+        .select("*")
+        .eq("user_email", DB_USER)
+        .order("created_at", desc=True)
+        .execute()
+        .data
+    )
 
+    for row in rows:
+        if row.get("image_hash") == file_hash:
+            return row, None
 
-# ==================================================
-# PROFILE ALIASES
-# ==================================================
+    best_score = 0
+    best_row = None
+    best_matrix = None
 
-PROFILE_ALIASES = {
-    "full_name": [
-        "name",
-        "full name",
-        "applicant name",
-        "name of applicant",
-        "candidate name",
-        "applicant full name",
-    ],
+    if fp is not None:
+        for row in rows:
+            saved_fp = row.get("fingerprint")
 
-    "father_name": [
-        "father name",
-        "father's name",
-        "name of father",
-        "father full name",
-    ],
+            if not saved_fp:
+                continue
 
-    "mother_name": [
-        "mother name",
-        "mother's name",
-        "name of mother",
-    ],
+            try:
+                score, matrix = compare(
+                    fp,
+                    saved_fp,
+                )
 
-    "spouse_name": [
-        "spouse name",
-        "husband name",
-        "wife name",
-    ],
+                if score > best_score:
+                    best_score = score
+                    best_row = row
+                    best_matrix = matrix
 
-    "date_of_birth": [
-        "date of birth",
-        "dob",
-        "birth date",
-    ],
+            except Exception:
+                traceback.print_exc()
+                continue
 
-    "gender": [
-        "gender",
-        "sex",
-    ],
-
-    "age": [
-        "age",
-    ],
-
-    "phone": [
-        "phone",
-        "mobile",
-        "mobile number",
-        "phone number",
-        "contact number",
-        "applicant mobile number",
-    ],
-
-    "alt_phone": [
-        "alternate phone",
-        "alternative mobile",
-        "alternate mobile number",
-    ],
-
-    "email": [
-        "email",
-        "email address",
-    ],
-
-    "address": [
-        "address",
-        "residential address",
-        "permanent address",
-        "present address",
-    ],
-
-    "village_town": [
-        "village",
-        "town",
-        "village town",
-    ],
-
-    "mandal": [
-        "mandal",
-        "taluk",
-        "taluka",
-    ],
-
-    "district": [
-        "district",
-    ],
-
-    "state": [
-        "state",
-    ],
-
-    "pincode": [
-        "pincode",
-        "pin code",
-        "postal code",
-    ],
-
-    "occupation": [
-        "occupation",
-        "profession",
-    ],
-
-    "education": [
-        "education",
-        "qualification",
-        "educational qualification",
-    ],
-}
+    return best_row, best_matrix
 
 
 # ==================================================
-# PROFILE FUNCTIONS
+# PROFILE
 # ==================================================
 
 def load_local_profile():
-
     if os.path.exists(PROFILE_FILE):
-
         try:
             with open(
                 PROFILE_FILE,
                 encoding="utf-8",
             ) as f:
-
                 data = json.load(f)
 
             if isinstance(data, dict):
@@ -623,7 +574,6 @@ def load_local_profile():
 
 
 def load_profile():
-
     rows = (
         db.table("app_users")
         .select("profile")
@@ -633,7 +583,7 @@ def load_profile():
     )
 
     saved = (
-        rows[0]["profile"]
+        rows[0].get("profile")
         if rows
         else None
     ) or load_local_profile()
@@ -657,22 +607,12 @@ def load_profile():
 
 
 def save_profile(profile):
-
-    (
-        db.table("app_users")
-        .update({"profile": profile})
-        .eq("email", DB_USER)
-        .execute()
-    )
-
-
-def save_sidebar_field(key):
-
-    profile = load_profile()
-
-    profile[key] = st.session_state[f"p_{key}"]
-
-    save_profile(profile)
+    db.table("app_users").update(
+        {"profile": profile}
+    ).eq(
+        "email",
+        DB_USER,
+    ).execute()
 
 
 def to_key(text):
@@ -698,21 +638,14 @@ def normalise_label(value):
     )
 
 
-# ==================================================
-# PROFILE MATCHING
-# ==================================================
-
 def canonical_profile_key(field_name):
-
     label = normalise_label(field_name)
 
     for key, aliases in PROFILE_ALIASES.items():
-
         if label == normalise_label(key):
             return key
 
         for alias in aliases:
-
             if label == normalise_label(alias):
                 return key
 
@@ -720,7 +653,6 @@ def canonical_profile_key(field_name):
 
 
 def match_saved_value(field_name, profile):
-
     key = canonical_profile_key(field_name)
 
     value = profile.get(key, "")
@@ -731,7 +663,6 @@ def match_saved_value(field_name, profile):
     label = normalise_label(field_name)
 
     for old_key, old_value in profile.items():
-
         if (
             old_value
             and normalise_label(old_key) == label
@@ -742,32 +673,43 @@ def match_saved_value(field_name, profile):
 
 
 # ==================================================
-# SAVE FORM ANSWERS
+# PROFILE SAVE CALLBACKS
 # ==================================================
 
-def save_form_answers(answers):
-
+def save_sidebar_field(key):
     profile = load_profile()
 
+    profile[key] = st.session_state.get(
+        f"p_{key}",
+        "",
+    )
+
+    save_profile(profile)
+
+
+def save_form_answers(answers):
+    profile = load_profile()
     profile.update(answers)
 
     save_profile(profile)
 
-    for key, value in answers.items():
-        st.session_state[f"p_{key}"] = value
+    # Update widget values before the next run
+    # creates the sidebar widgets.
+    st.session_state["pending_profile_updates"] = answers
 
     st.session_state["profile_save_success"] = len(answers)
 
 
-# ==================================================
-# SAVE CUSTOM SIDEBAR DETAIL
-# ==================================================
-
 def save_custom_detail():
+    name = st.session_state.get(
+        "new_k",
+        "",
+    ).strip()
 
-    name = st.session_state.get("new_k", "").strip()
-
-    value = st.session_state.get("new_v", "").strip()
+    value = st.session_state.get(
+        "new_v",
+        "",
+    ).strip()
 
     if not name:
         st.session_state["custom_save_error"] = (
@@ -778,14 +720,29 @@ def save_custom_detail():
     key = to_key(name)
 
     profile = load_profile()
-
     profile[key] = value
 
     save_profile(profile)
 
-    st.session_state[f"p_{key}"] = value
+    st.session_state["pending_profile_updates"] = {
+        key: value
+    }
 
     st.session_state["custom_save_success"] = True
+
+
+# ==================================================
+# APPLY PENDING PROFILE UPDATES
+# ==================================================
+
+# This runs before sidebar widgets are created.
+pending = st.session_state.pop(
+    "pending_profile_updates",
+    {},
+)
+
+for key, value in pending.items():
+    st.session_state[f"p_{key}"] = value
 
 
 # ==================================================
@@ -793,13 +750,10 @@ def save_custom_detail():
 # ==================================================
 
 def ask_gemini(contents):
-
     last_error = None
 
     for attempt in range(4):
-
         try:
-
             return client.models.generate_content(
                 model=MODEL,
                 contents=contents,
@@ -809,16 +763,18 @@ def ask_gemini(contents):
             )
 
         except Exception as e:
-
             last_error = e
 
-            print("Gemini error:", e)
+            print(
+                f"Gemini attempt {attempt + 1} failed:",
+                repr(e),
+            )
 
             if attempt < 3:
                 time.sleep(5 * (attempt + 1))
 
     raise RuntimeError(
-        "Gemini request failed after retries."
+        f"Gemini request failed: {last_error}"
     ) from last_error
 
 
@@ -843,16 +799,21 @@ Keep labels short and coordinates accurate.
 # ==================================================
 
 def parse_fields(response_text):
+    if not response_text:
+        raise ValueError(
+            "Gemini returned an empty response."
+        )
 
     data = json.loads(response_text)
 
     if not isinstance(data, list) or not data:
-        raise ValueError("Invalid form response.")
+        raise ValueError(
+            "Invalid form response."
+        )
 
     fields = []
 
     for item in data:
-
         if not isinstance(item, dict):
             raise ValueError("Invalid field.")
 
@@ -861,7 +822,9 @@ def parse_fields(response_text):
         ).strip()
 
         if not label:
-            raise ValueError("Missing field label.")
+            raise ValueError(
+                "Missing field label."
+            )
 
         kind = item.get("type", "text")
 
@@ -892,13 +855,17 @@ def parse_fields(response_text):
             and box[0] < box[2]
             and box[1] < box[3]
         ):
-
             field["box"] = box
 
         fields.append(field)
 
-    if not any("box" in field for field in fields):
-        raise ValueError("No valid positions found.")
+    if not any(
+        "box" in field
+        for field in fields
+    ):
+        raise ValueError(
+            "No valid positions found."
+        )
 
     return fields
 
@@ -908,11 +875,9 @@ def parse_fields(response_text):
 # ==================================================
 
 def detect_new_form(img, file_hash, fp):
-
     detection_id = reserve_credit()
 
-    if detection_id is None:
-
+    if not detection_id:
         st.warning(
             USED_MESSAGE
             if credits_left() == 0
@@ -922,17 +887,13 @@ def detect_new_form(img, file_hash, fp):
                 "Please try again later."
             )
         )
-
         st.stop()
 
     done = False
 
     try:
-
         with st.spinner("Reading the form..."):
-
             small = img.copy()
-
             small.thumbnail((1400, 1400))
 
             response = ask_gemini([
@@ -940,7 +901,9 @@ def detect_new_form(img, file_hash, fp):
                 PROMPT,
             ])
 
-            fields = parse_fields(response.text)
+            fields = parse_fields(
+                response.text
+            )
 
             result = db.rpc(
                 "finish_detection",
@@ -953,43 +916,46 @@ def detect_new_form(img, file_hash, fp):
                 },
             ).execute()
 
+            # Preserve the RPC result for diagnosis.
+            print(
+                "finish_detection result:",
+                repr(result.data),
+            )
+
             done = bool(result.data)
 
         if not done:
             raise RuntimeError(
-                "Could not save the detected form."
+                "The database did not confirm saving the form."
             )
 
         return fields
 
     except Exception as e:
-
-        print("Form detection error:", e)
+        print("FORM DETECTION ERROR:")
+        traceback.print_exc()
 
         st.error(
-            "Could not read or save this form. "
-            "Please try again. No credit was used."
+            f"Form detection failed: "
+            f"{type(e).__name__}: {e}"
         )
 
         st.stop()
 
     finally:
-
         if not done:
-
             try:
                 release_credit(detection_id)
-
-            except Exception as e:
-                print("Credit release error:", e)
+            except Exception:
+                print("CREDIT RELEASE ERROR:")
+                traceback.print_exc()
 
 
 # ==================================================
-# PROFILE COMPLETION CIRCLE
+# PROFILE COMPLETION
 # ==================================================
 
 def circle_html(pct, missing):
-
     color = (
         "#e5484d" if pct < 40
         else "#f5a524" if pct < 80
@@ -1027,10 +993,9 @@ st.sidebar.header("My details (saved once)")
 progress_box = st.sidebar.empty()
 
 for key in list(profile.keys()):
-
     profile[key] = st.sidebar.text_input(
         pretty(key),
-        profile[key],
+        value=profile[key],
         key=f"p_{key}",
         on_change=save_sidebar_field,
         args=(key,),
@@ -1058,18 +1023,16 @@ st.sidebar.button(
 
 
 if st.session_state.get("custom_save_success"):
-
-    st.sidebar.success("Detail saved successfully.")
-
+    st.sidebar.success(
+        "Detail saved successfully."
+    )
     del st.session_state["custom_save_success"]
 
 
 if st.session_state.get("custom_save_error"):
-
     st.sidebar.warning(
         st.session_state["custom_save_error"]
     )
-
     del st.session_state["custom_save_error"]
 
 
@@ -1096,7 +1059,11 @@ filled = sum(
 
 total = len(profile)
 
-pct = round(100 * filled / total) if total else 0
+pct = (
+    round(100 * filled / total)
+    if total
+    else 0
+)
 
 missing = [
     pretty(key)
@@ -1110,7 +1077,6 @@ progress_box.markdown(
 )
 
 if missing:
-
     st.sidebar.caption(
         "Still missing: " + ", ".join(missing)
     )
@@ -1126,11 +1092,9 @@ usage_box = st.empty()
 
 
 def show_usage():
-
     left = credits_left()
 
     with usage_box.container():
-
         st.caption(
             f"New form credits: "
             f"{left}/{MONTHLY_CREDITS} remaining this month"
@@ -1150,7 +1114,6 @@ uploaded = st.file_uploader(
 
 
 if uploaded:
-
     original = ImageOps.exif_transpose(
         Image.open(uploaded)
     ).convert("RGB")
@@ -1160,8 +1123,10 @@ if uploaded:
         width=300,
     )
 
+    file_bytes = uploaded.getvalue()
+
     file_hash = hashlib.sha256(
-        uploaded.getvalue()
+        file_bytes
     ).hexdigest()
 
     pre = file_hash[:10]
@@ -1172,7 +1137,6 @@ if uploaded:
     # ==============================================
 
     if st.session_state.get("file") != pre:
-
         forced_new = (
             st.session_state.get("force_new") == pre
         )
@@ -1180,11 +1144,8 @@ if uploaded:
         fp = fingerprint(original)
 
         if forced_new:
-
             row, matrix = None, None
-
         else:
-
             row, matrix = find_template(
                 file_hash,
                 fp,
@@ -1192,10 +1153,15 @@ if uploaded:
 
 
         if row:
-
             # Saved form: no Gemini and no credit.
+            fields = row.get("fields") or []
 
-            fields = row["fields"]
+            if not fields:
+                st.error(
+                    "The saved form has no detected fields. "
+                    "Please treat it as a new form."
+                )
+                st.stop()
 
             img = original
 
@@ -1204,7 +1170,6 @@ if uploaded:
                 and fp is not None
                 and row.get("fingerprint")
             ):
-
                 img = align(
                     original,
                     fp,
@@ -1214,36 +1179,26 @@ if uploaded:
 
             st.session_state["source"] = "saved"
 
-
         else:
-
             # New form: Gemini detection.
-
             if not is_subscribed():
-
                 st.warning(
                     "Subscribe (₹69/month) to read new forms."
                 )
-
                 st.stop()
-
 
             if credits_left() == 0:
-
                 st.warning(USED_MESSAGE)
-
                 st.stop()
 
-
-            st.write("This looks like a new form.")
-
+            st.write(
+                "This looks like a new form."
+            )
 
             if not st.button(
                 "Read this new form (uses 1 credit)"
             ):
-
                 st.stop()
-
 
             fields = detect_new_form(
                 original,
@@ -1260,13 +1215,9 @@ if uploaded:
                 None,
             )
 
-            show_usage()
-
 
         # Fill from saved profile.
-
         for i, field in enumerate(fields):
-
             field["value"] = match_saved_value(
                 field["field_en"],
                 profile,
@@ -1277,11 +1228,8 @@ if uploaded:
                 None,
             )
 
-
         st.session_state["fields"] = fields
-
         st.session_state["form_img"] = img
-
         st.session_state["file"] = pre
 
 
@@ -1293,16 +1241,16 @@ if uploaded:
     # ==============================================
 
     if st.session_state.get("source") == "saved":
-
         st.success(
             "Saved form recognised. No credit used."
         )
 
         if (
             credits_left() > 0
-            and st.button("Wrong form? Treat it as new")
+            and st.button(
+                "Wrong form? Treat it as new"
+            )
         ):
-
             st.session_state["force_new"] = pre
 
             st.session_state.pop(
@@ -1322,38 +1270,31 @@ if uploaded:
     for i, field in enumerate(
         st.session_state["fields"]
     ):
-
         if field["type"] in (
             "signature",
             "photo",
         ):
             continue
 
-
         key = f"{pre}_f{i}"
 
         label = field["field_en"]
 
-
         if key not in st.session_state:
-
             st.session_state[key] = (
                 field.get("value") or ""
             )
-
 
         val = st.text_input(
             label,
             key=key,
         )
 
-
         sensitive = re.search(
             r"aadhaar|aadhar|\bpan\b|account|ifsc|caste|religion",
             field["field_en"],
             re.I,
         )
-
 
         if (
             field["type"] in (
@@ -1364,7 +1305,6 @@ if uploaded:
             and val.strip()
             and not sensitive
         ):
-
             profile_key = canonical_profile_key(
                 field["field_en"]
             )
@@ -1382,9 +1322,7 @@ if uploaded:
         args=(to_remember,),
     )
 
-
     if "profile_save_success" in st.session_state:
-
         st.success(
             f"Saved "
             f"{st.session_state['profile_save_success']} "
@@ -1416,11 +1354,9 @@ if uploaded:
         )
     ]
 
-
     preview = None
 
     try:
-
         pdf_bytes, preview = overlay_pdf(
             img,
             st.session_state["fields"],
@@ -1428,25 +1364,21 @@ if uploaded:
             USER,
         )
 
-
         st.image(
             preview,
             caption="Preview: answers on your form",
             use_container_width=True,
         )
 
-
         st.download_button(
             "Download form with answers (print)",
             data=pdf_bytes,
             file_name="form_with_answers.pdf",
-            mime="image/png",
+            mime="application/pdf",
             key="ov",
         )
 
-
     except Exception as e:
-
         st.error(
             f"Could not place answers on the form: {e}"
         )
@@ -1457,7 +1389,6 @@ if uploaded:
     # ==============================================
 
     if preview is not None:
-
         png = io.BytesIO()
 
         preview.save(
@@ -1465,12 +1396,11 @@ if uploaded:
             format="PNG",
         )
 
-
         st.download_button(
             "Download as image (PNG)",
             data=png.getvalue(),
             file_name="form_with_answers.png",
-            mime="application/pdf",
+            mime="image/png",
             key="ovpng",
         )
 
