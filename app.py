@@ -14,7 +14,10 @@ from photo import photo_ui
 from details import bulk_add_ui
 
 
-# ---------- Google login ----------
+# ==================================================
+# GOOGLE LOGIN
+# ==================================================
+
 if not st.user.is_logged_in:
     st.title("Form Helper")
     st.button("Log in with Google", on_click=st.login)
@@ -32,8 +35,14 @@ if st.sidebar.button("Log out"):
     st.logout()
 
 
-# ---------- Gemini ----------
-api_key = st.secrets.get("GEMINI_API_KEY") or os.getenv("GEMINI_API_KEY")
+# ==================================================
+# GEMINI CONFIGURATION
+# ==================================================
+
+api_key = (
+    st.secrets.get("GEMINI_API_KEY")
+    or os.getenv("GEMINI_API_KEY")
+)
 
 if not api_key:
     st.error("Gemini API key is not configured.")
@@ -45,7 +54,10 @@ MODEL = "gemini-3.5-flash-lite"
 DAILY_LIMIT = 20
 
 
-# ---------- Standard profile fields ----------
+# ==================================================
+# STANDARD PROFILE FIELDS
+# ==================================================
+
 STANDARD = {
     "full_name": "Full name",
     "father_name": "Father's name",
@@ -68,7 +80,10 @@ STANDARD = {
 }
 
 
-# ---------- Profile aliases ----------
+# ==================================================
+# PROFILE ALIASES
+# ==================================================
+
 PROFILE_ALIASES = {
     "full_name": [
         "name",
@@ -78,34 +93,41 @@ PROFILE_ALIASES = {
         "candidate name",
         "applicant full name",
     ],
+
     "father_name": [
         "father name",
         "father's name",
         "name of father",
         "father full name",
     ],
+
     "mother_name": [
         "mother name",
         "mother's name",
         "name of mother",
     ],
+
     "spouse_name": [
         "spouse name",
         "husband name",
         "wife name",
     ],
+
     "date_of_birth": [
         "date of birth",
         "dob",
         "birth date",
     ],
+
     "gender": [
         "gender",
         "sex",
     ],
+
     "age": [
         "age",
     ],
+
     "phone": [
         "phone",
         "mobile",
@@ -114,46 +136,56 @@ PROFILE_ALIASES = {
         "contact number",
         "applicant mobile number",
     ],
+
     "alt_phone": [
         "alternate phone",
         "alternative mobile",
         "alternate mobile number",
     ],
+
     "email": [
         "email",
         "email address",
     ],
+
     "address": [
         "address",
         "residential address",
         "permanent address",
         "present address",
     ],
+
     "village_town": [
         "village",
         "town",
         "village town",
     ],
+
     "mandal": [
         "mandal",
         "taluk",
         "taluka",
     ],
+
     "district": [
         "district",
     ],
+
     "state": [
         "state",
     ],
+
     "pincode": [
         "pincode",
         "pin code",
         "postal code",
     ],
+
     "occupation": [
         "occupation",
         "profession",
     ],
+
     "education": [
         "education",
         "qualification",
@@ -162,33 +194,159 @@ PROFILE_ALIASES = {
 }
 
 
-# ---------- Profile functions ----------
+# ==================================================
+# PROFILE FUNCTIONS
+# ==================================================
+
 def load_profile():
-    p = {}
+    profile = {}
 
     if os.path.exists(PROFILE_FILE):
         try:
             with open(PROFILE_FILE, encoding="utf-8") as f:
-                p = json.load(f)
+                profile = json.load(f)
+
+            if not isinstance(profile, dict):
+                profile = {}
+
         except (json.JSONDecodeError, OSError):
-            p = {}
+            profile = {}
 
-    if "name" in p and not p.get("full_name"):
-        p["full_name"] = p.pop("name")
+    if "name" in profile and not profile.get("full_name"):
+        profile["full_name"] = profile.pop("name")
 
-    for k in STANDARD:
-        p.setdefault(k, "")
+    for key in STANDARD:
+        profile.setdefault(key, "")
 
-    return p
+    return profile
 
 
-def save_profile(p):
+def save_profile(profile):
     with open(PROFILE_FILE, "w", encoding="utf-8") as f:
-        json.dump(p, f, ensure_ascii=False)
+        json.dump(profile, f, ensure_ascii=False)
 
+
+def to_key(text):
+    return re.sub(r"\W+", "_", text.strip().lower())
+
+
+def pretty(key):
+    return STANDARD.get(
+        key,
+        key.replace("_", " ").title()
+    )
+
+
+def normalise_label(value):
+    return re.sub(
+        r"[^a-z0-9]",
+        "",
+        str(value).lower()
+    )
+
+
+# ==================================================
+# LOCAL PROFILE MATCHING
+# ==================================================
+
+def canonical_profile_key(field_name):
+
+    label = normalise_label(field_name)
+
+    for key, aliases in PROFILE_ALIASES.items():
+
+        if label == normalise_label(key):
+            return key
+
+        for alias in aliases:
+            if label == normalise_label(alias):
+                return key
+
+    return to_key(field_name)
+
+
+def match_saved_value(field_name, profile):
+
+    key = canonical_profile_key(field_name)
+
+    value = profile.get(key, "")
+
+    if value:
+        return value
+
+    # Check older custom profile fields.
+    label = normalise_label(field_name)
+
+    for old_key, old_value in profile.items():
+
+        if (
+            old_value
+            and normalise_label(old_key) == label
+        ):
+            return old_value
+
+    return None
+
+
+# ==================================================
+# SAVE FORM ANSWERS CALLBACK
+# ==================================================
+
+def save_form_answers(answers):
+
+    # Reload the latest profile to avoid overwriting
+    # changes that may have been saved elsewhere.
+    profile = load_profile()
+
+    profile.update(answers)
+
+    save_profile(profile)
+
+    # Callback executes before Streamlit recreates
+    # sidebar widgets on the next rerun.
+    for key, value in answers.items():
+        st.session_state[f"p_{key}"] = value
+
+    st.session_state["profile_save_success"] = len(answers)
+
+
+# ==================================================
+# SAVE CUSTOM SIDEBAR DETAIL CALLBACK
+# ==================================================
+
+def save_custom_detail():
+
+    name = st.session_state.get("new_k", "").strip()
+    value = st.session_state.get("new_v", "").strip()
+
+    if not name:
+        st.session_state["custom_save_error"] = (
+            "Enter a detail name first."
+        )
+        return
+
+    key = to_key(name)
+
+    profile = load_profile()
+    profile[key] = value
+
+    save_profile(profile)
+
+    # Update widget state inside the callback,
+    # before the next script execution.
+    st.session_state[f"p_{key}"] = value
+
+    st.session_state["custom_save_success"] = True
+
+
+# ==================================================
+# DAILY SCAN LIMIT
+# ==================================================
 
 def use_one_scan():
+
     path = f"users/{USER}.usage.json"
+
     today = datetime.now().strftime("%Y-%m-%d")
 
     data = {}
@@ -208,58 +366,14 @@ def use_one_scan():
     return True
 
 
-def to_key(text):
-    return re.sub(r"\W+", "_", text.strip().lower())
+# ==================================================
+# GEMINI REQUEST
+# ==================================================
 
-
-def pretty(k):
-    return STANDARD.get(k, k.replace("_", " ").title())
-
-
-def normalise_label(value):
-    return re.sub(r"[^a-z0-9]", "", str(value).lower())
-
-
-# ---------- Convert form labels to profile keys ----------
-def canonical_profile_key(field_name):
-    label = normalise_label(field_name)
-
-    for key, aliases in PROFILE_ALIASES.items():
-
-        if label == normalise_label(key):
-            return key
-
-        if any(
-            label == normalise_label(alias)
-            for alias in aliases
-        ):
-            return key
-
-    return to_key(field_name)
-
-
-# ---------- Match saved profile locally ----------
-def match_saved_value(field_name, profile):
-    key = canonical_profile_key(field_name)
-
-    value = profile.get(key, "")
-
-    if value:
-        return value
-
-    # Check older custom profile fields.
-    label = normalise_label(field_name)
-
-    for old_key, old_value in profile.items():
-        if old_value and normalise_label(old_key) == label:
-            return old_value
-
-    return None
-
-
-# ---------- Gemini request ----------
 def ask_gemini(contents):
+
     for attempt in range(4):
+
         try:
             return client.models.generate_content(
                 model=MODEL,
@@ -270,19 +384,25 @@ def ask_gemini(contents):
             )
 
         except Exception as e:
+
             print("Gemini error:", e)
+
             time.sleep(5 * (attempt + 1))
 
     st.error(
-        "Google is busy right now. Wait a minute, "
-        "then refresh the page and upload again."
+        "Google is busy right now. "
+        "Wait a minute, then refresh the page and upload again."
     )
 
     st.stop()
 
 
-# ---------- Progress circle ----------
+# ==================================================
+# PROFILE COMPLETION CIRCLE
+# ==================================================
+
 def circle_html(pct, missing):
+
     color = (
         "#e5484d" if pct < 40
         else "#f5a524" if pct < 80
@@ -304,64 +424,83 @@ def circle_html(pct, missing):
     """
 
 
+# ==================================================
+# LOAD PROFILE
+# ==================================================
+
 profile = load_profile()
 
 
-# ---------- Sidebar ----------
+# ==================================================
+# SIDEBAR
+# ==================================================
+
 st.sidebar.header("My details (saved once)")
 
 progress_box = st.sidebar.empty()
 
-for k in list(profile.keys()):
-    profile[k] = st.sidebar.text_input(
-        pretty(k),
-        profile[k],
-        key=f"p_{k}",
+for key in list(profile.keys()):
+
+    profile[key] = st.sidebar.text_input(
+        pretty(key),
+        profile[key],
+        key=f"p_{key}",
     )
 
 
 st.sidebar.caption("Add a detail (value can be empty for now)")
 
-new_k = st.sidebar.text_input(
+st.sidebar.text_input(
     "Detail name",
     key="new_k",
 )
 
-new_v = st.sidebar.text_input(
+st.sidebar.text_input(
     "Its value",
     key="new_v",
 )
 
+st.sidebar.button(
+    "Add / Save details",
+    on_click=save_custom_detail,
+)
 
-if st.sidebar.button("Add / Save details"):
+if st.session_state.get("custom_save_success"):
+    st.sidebar.success("Detail saved successfully.")
+    del st.session_state["custom_save_success"]
 
-    if new_k.strip():
-        key = to_key(new_k)
-        profile[key] = new_v.strip()
-
-        st.session_state[f"p_{key}"] = new_v.strip()
-
-    save_profile(profile)
-
-    st.sidebar.success(
-        "Saved. Refresh the page to see the new detail."
+if st.session_state.get("custom_save_error"):
+    st.sidebar.warning(
+        st.session_state["custom_save_error"]
     )
+    del st.session_state["custom_save_error"]
 
 
-bulk_add_ui(profile, save_profile, to_key, STANDARD)
+# Existing modules
+bulk_add_ui(
+    profile,
+    save_profile,
+    to_key,
+    STANDARD,
+)
 
 photo_ui(USER)
 
 
-filled = sum(1 for v in profile.values() if v.strip())
+# Profile completion
+filled = sum(
+    1 for value in profile.values()
+    if value.strip()
+)
+
 total = len(profile)
 
 pct = round(100 * filled / total) if total else 0
 
 missing = [
-    pretty(k)
-    for k, v in profile.items()
-    if not v.strip()
+    pretty(key)
+    for key, value in profile.items()
+    if not value.strip()
 ]
 
 progress_box.markdown(
@@ -375,7 +514,10 @@ if missing:
     )
 
 
-# ---------- Main ----------
+# ==================================================
+# MAIN APPLICATION
+# ==================================================
+
 st.title("Form Helper")
 
 uploaded = st.file_uploader(
@@ -397,15 +539,21 @@ if uploaded:
     ).hexdigest()[:10]
 
 
-    # ---------- Read form ----------
+    # ==============================================
+    # READ FORM
+    # ==============================================
+
     if st.session_state.get("file") != pre:
 
         if not use_one_scan():
+
             st.warning(
                 "You have reached today's limit. "
                 "Please try again tomorrow."
             )
+
             st.stop()
+
 
         prompt = """
 Read this form and identify every blank the applicant must fill.
@@ -422,9 +570,11 @@ Do not return answers or personal information.
 Keep labels short and coordinates accurate.
 """
 
+
         with st.spinner("Reading the form..."):
 
             small = img.copy()
+
             small.thumbnail((1400, 1400))
 
             resp = ask_gemini([
@@ -432,54 +582,77 @@ Keep labels short and coordinates accurate.
                 prompt,
             ])
 
+
+        # ==========================================
+        # PARSE GEMINI RESPONSE
+        # ==========================================
+
         try:
+
             fields = json.loads(resp.text)
 
             if not isinstance(fields, list):
                 raise ValueError("Invalid form response")
 
-            for f in fields:
+            for field in fields:
 
-                if not isinstance(f, dict):
+                if not isinstance(field, dict):
                     raise ValueError("Invalid field")
 
-                f["field_en"] = str(f.get("field_en", "Unknown field"))
+                field["field_en"] = str(
+                    field.get("field_en", "")
+                ).strip()
 
-                if f["field_en"] == "Unknown field":
+                if not field["field_en"]:
                     raise ValueError("Missing field label")
 
-                f["value"] = match_saved_value(
-                    f["field_en"],
+                field.setdefault("type", "text")
+
+                if field["type"] not in (
+                    "text",
+                    "number",
+                    "date",
+                    "signature",
+                    "photo",
+                ):
+                    field["type"] = "text"
+
+                field["value"] = match_saved_value(
+                    field["field_en"],
                     profile,
                 )
-
-                f.setdefault("type", "text")
 
             st.session_state["fields"] = fields
 
         except (json.JSONDecodeError, TypeError, ValueError):
+
             st.error(
                 "Could not read this form. Try a clearer photo."
             )
+
             st.stop()
+
 
         st.session_state["file"] = pre
 
 
-    # ---------- Edit answers ----------
+    # ==============================================
+    # EDIT ANSWERS
+    # ==============================================
+
     to_remember = {}
 
-    for i, f in enumerate(st.session_state["fields"]):
+    for i, field in enumerate(st.session_state["fields"]):
 
-        if f["type"] in ("signature", "photo"):
+        if field["type"] in ("signature", "photo"):
             continue
 
         key = f"{pre}_f{i}"
 
-        label = f["field_en"]
+        label = field["field_en"]
 
         if key not in st.session_state:
-            st.session_state[key] = f.get("value") or ""
+            st.session_state[key] = field.get("value") or ""
 
         val = st.text_input(
             label,
@@ -488,55 +661,62 @@ Keep labels short and coordinates accurate.
 
         sensitive = re.search(
             r"aadhaar|aadhar|\bpan\b|account|ifsc|caste|religion",
-            f["field_en"],
+            field["field_en"],
             re.I,
         )
 
         if (
-            f["type"] in ("text", "number", "date")
+            field["type"] in ("text", "number", "date")
             and val.strip()
             and not sensitive
         ):
-            key_name = canonical_profile_key(
-                f["field_en"]
+
+            profile_key = canonical_profile_key(
+                field["field_en"]
             )
 
-            to_remember[key_name] = val.strip()
+            to_remember[profile_key] = val.strip()
 
 
-    # ---------- Save answers ----------
-    if st.button("Remember these answers for next time"):
+    # ==============================================
+    # SAVE ANSWERS
+    # ==============================================
 
-        profile.update(to_remember)
+    st.button(
+        "Remember these answers for next time",
+        on_click=save_form_answers,
+        args=(to_remember,),
+    )
 
-        # Synchronise sidebar widget state.
-        # Prevents saved values being overwritten
-        # during a future Streamlit rerun.
-        for key_name, value in to_remember.items():
-            st.session_state[f"p_{key_name}"] = value
-
-        save_profile(profile)
+    if "profile_save_success" in st.session_state:
 
         st.success(
-            f"Saved {len(to_remember)} details to your profile."
+            f"Saved {st.session_state['profile_save_success']} "
+            "details to your profile."
         )
 
+        del st.session_state["profile_save_success"]
 
-    # ---------- PDF overlay ----------
+
+    # ==============================================
+    # PDF OVERLAY
+    # ==============================================
+
     from overlay import overlay_pdf
 
     vals = [
         ""
-        if f["type"] in ("signature", "photo")
+        if field["type"] in ("signature", "photo")
         else str(
             st.session_state.get(f"{pre}_f{i}") or ""
         )
-        for i, f in enumerate(st.session_state["fields"])
+        for i, field in enumerate(st.session_state["fields"])
     ]
 
     preview = None
 
     try:
+
         pdf_bytes, preview = overlay_pdf(
             img,
             st.session_state["fields"],
@@ -559,17 +739,22 @@ Keep labels short and coordinates accurate.
         )
 
     except Exception as e:
+
         st.error(
             f"Could not place answers on the form: {e}"
         )
 
 
-    # ---------- PNG download ----------
+    # ==============================================
+    # PNG DOWNLOAD
+    # ==============================================
+
     if preview is not None:
 
         import io
 
         png = io.BytesIO()
+
         preview.save(png, format="PNG")
 
         st.download_button(
@@ -581,11 +766,14 @@ Keep labels short and coordinates accurate.
         )
 
 
-    # ---------- Summary ----------
-    fl = st.session_state["fields"]
+    # ==============================================
+    # SUMMARY
+    # ==============================================
+
+    fields = st.session_state["fields"]
 
     st.info(
-        f"{len(fl)} blanks found | "
-        f"{sum(1 for f in fl if f.get('box'))} have positions | "
-        f"{sum(1 for i, f in enumerate(fl) if st.session_state.get(f'{pre}_f{i}'))} have an answer"
+        f"{len(fields)} blanks found | "
+        f"{sum(1 for field in fields if field.get('box'))} have positions | "
+        f"{sum(1 for i in range(len(fields)) if st.session_state.get(f'{pre}_f{i}'))} have an answer"
     )
