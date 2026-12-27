@@ -1,3 +1,4 @@
+
 import base64
 import calendar
 import hashlib
@@ -25,7 +26,7 @@ from details import bulk_add_ui
 # ==================================================
 
 if not st.user.is_logged_in:
-    st.title("Form Helper")
+    st.title("ClausLens")
     st.button("Log in with Google", on_click=st.login)
     st.stop()
 
@@ -33,7 +34,6 @@ USER = st.user.email
 DB_USER = USER.strip().lower()
 
 os.makedirs("users", exist_ok=True)
-
 PROFILE_FILE = f"users/{USER}.profile.json"
 
 st.sidebar.caption(f"Logged in as {USER}")
@@ -43,8 +43,21 @@ if st.sidebar.button("Log out"):
 
 
 # ==================================================
-# GEMINI CONFIGURATION
+# CONFIGURATION
 # ==================================================
+
+IST = ZoneInfo("Asia/Kolkata")
+
+MODEL = "gemini-3.5-flash-lite"
+
+MONTHLY_CREDITS = 1
+DAILY_ATTEMPTS = 20
+
+USED_MESSAGE = (
+    "You've used your new form detection credit for this month. "
+    "You can still reuse saved forms and your personal profile "
+    "details without limits."
+)
 
 api_key = (
     st.secrets.get("GEMINI_API_KEY")
@@ -57,24 +70,15 @@ if not api_key:
 
 client = genai.Client(api_key=api_key)
 
-MODEL = "gemini-3.5-flash-lite"
-
-MONTHLY_CREDITS = 1     # new form layouts per billing month
-DAILY_ATTEMPTS = 20     # stops endless retries from costing money
-IST = ZoneInfo("Asia/Kolkata")
-
-USED_MESSAGE = (
-    "You've used your new form detection credit for this month. "
-    "You can still reuse saved forms and your personal profile "
-    "details without limits."
-)
-
 
 # ==================================================
-# DATABASE (SUPABASE)
+# SUPABASE
 # ==================================================
 
-if not st.secrets.get("SUPABASE_URL") or not st.secrets.get("SUPABASE_SERVICE_KEY"):
+if (
+    not st.secrets.get("SUPABASE_URL")
+    or not st.secrets.get("SUPABASE_SERVICE_KEY")
+):
     st.error("Database is not configured.")
     st.stop()
 
@@ -95,16 +99,34 @@ def today_ist():
 
 
 def load_account():
-    query = db.table("app_users").select("*").eq("email", DB_USER)
-    rows = query.execute().data
+    rows = (
+        db.table("app_users")
+        .select("*")
+        .eq("email", DB_USER)
+        .execute()
+        .data
+    )
 
     if not rows:
         db.table("app_users").upsert(
-            {"email": DB_USER, "billing_start": today_ist().isoformat()},
+            {
+                "email": DB_USER,
+                "billing_start": today_ist().isoformat(),
+            },
             on_conflict="email",
             ignore_duplicates=True,
         ).execute()
-        rows = db.table("app_users").select("*").eq("email", DB_USER).execute().data
+
+        rows = (
+            db.table("app_users")
+            .select("*")
+            .eq("email", DB_USER)
+            .execute()
+            .data
+        )
+
+    if not rows:
+        raise RuntimeError("Could not create or load user account.")
 
     return rows[0]
 
@@ -113,32 +135,49 @@ account = load_account()
 
 
 # ==================================================
-# BILLING MONTH AND CREDITS
+# BILLING AND CREDITS
 # ==================================================
 
 def add_months(start, months):
     year, month = divmod(start.month - 1 + months, 12)
     year += start.year
     month += 1
-    day = min(start.day, calendar.monthrange(year, month)[1])
+
+    day = min(
+        start.day,
+        calendar.monthrange(year, month)[1],
+    )
+
     return date(year, month, day)
 
 
 def period_start():
     start = date.fromisoformat(account["billing_start"])
     today = today_ist()
-    months = (today.year - start.year) * 12 + today.month - start.month
+
+    months = (
+        (today.year - start.year) * 12
+        + today.month - start.month
+    )
+
     if add_months(start, months) > today:
         months -= 1
+
     return add_months(start, max(0, months))
 
 
 def is_subscribed():
-    # Turn on with REQUIRE_SUBSCRIPTION = true in secrets
+    # Temporary testing mode.
+    # Enable subscription checks after Razorpay integration.
     if not st.secrets.get("REQUIRE_SUBSCRIPTION", False):
         return True
+
     paid = account.get("paid_until")
-    return bool(paid) and date.fromisoformat(paid) >= today_ist()
+
+    if not paid:
+        return False
+
+    return date.fromisoformat(paid) >= today_ist()
 
 
 def credits_left():
@@ -151,16 +190,23 @@ def credits_left():
         .execute()
         .data
     )
+
     return max(0, MONTHLY_CREDITS - len(used))
 
 
 def reserve_credit():
-    data = db.rpc("reserve_credit", {
-        "p_user": DB_USER,
-        "p_period": period_start().isoformat(),
-        "p_limit": MONTHLY_CREDITS,
-        "p_daily": DAILY_ATTEMPTS,
-    }).execute().data
+    result = db.rpc(
+        "reserve_credit",
+        {
+            "p_user": DB_USER,
+            "p_period": period_start().isoformat(),
+            "p_limit": MONTHLY_CREDITS,
+            "p_daily": DAILY_ATTEMPTS,
+        },
+    ).execute()
+
+    data = result.data or []
+
     return data[0] if data else None
 
 
@@ -176,7 +222,7 @@ def release_credit(detection_id):
 
 
 # ==================================================
-# FORM TEMPLATE RECOGNITION (runs locally, no AI)
+# FORM IMAGE FINGERPRINTING
 # ==================================================
 
 def shrink_gray(img):
@@ -187,70 +233,134 @@ def shrink_gray(img):
 
 def fingerprint(img):
     gray = shrink_gray(img)
+
     orb = cv2.ORB_create(nfeatures=2500)
+
     points, desc = orb.detectAndCompute(gray, None)
 
     if desc is None or len(points) < 150:
         return None
 
-    xy = np.array([p.pt for p in points], dtype=np.float32)
+    xy = np.array(
+        [p.pt for p in points],
+        dtype=np.float32,
+    )
 
     return {
         "w": gray.shape[1],
         "h": gray.shape[0],
-        "xy": base64.b64encode(xy.tobytes()).decode(),
-        "desc": base64.b64encode(desc.tobytes()).decode(),
+        "xy": base64.b64encode(
+            xy.tobytes()
+        ).decode(),
+        "desc": base64.b64encode(
+            desc.tobytes()
+        ).decode(),
     }
 
 
 def unpack(fp):
-    xy = np.frombuffer(base64.b64decode(fp["xy"]), np.float32).reshape(-1, 2)
-    desc = np.frombuffer(base64.b64decode(fp["desc"]), np.uint8).reshape(-1, 32)
+    xy = np.frombuffer(
+        base64.b64decode(fp["xy"]),
+        np.float32,
+    ).reshape(-1, 2)
+
+    desc = np.frombuffer(
+        base64.b64decode(fp["desc"]),
+        np.uint8,
+    ).reshape(-1, 32)
+
     return xy, desc
 
 
 def grid_cells(xy, w, h):
     return {
-        (min(3, int(x * 4 / w)), min(4, int(y * 5 / h)))
+        (
+            min(3, int(x * 4 / w)),
+            min(4, int(y * 5 / h)),
+        )
         for x, y in xy
     }
 
 
 def compare(new, saved):
-    """Return (score, matrix that lines the new photo up with the saved one)."""
+    """
+    Compare two fingerprints.
+    Returns score and perspective transformation matrix.
+    """
+
     new_xy, new_desc = unpack(new)
     old_xy, old_desc = unpack(saved)
 
-    pairs = cv2.BFMatcher(cv2.NORM_HAMMING).knnMatch(new_desc, old_desc, k=2)
+    pairs = cv2.BFMatcher(
+        cv2.NORM_HAMMING
+    ).knnMatch(
+        new_desc,
+        old_desc,
+        k=2,
+    )
+
     good = [
-        p[0] for p in pairs
-        if len(p) == 2 and p[0].distance < 0.75 * p[1].distance
+        pair[0]
+        for pair in pairs
+        if len(pair) == 2
+        and pair[0].distance < 0.75 * pair[1].distance
     ]
 
     if len(good) < 60:
         return 0, None
 
-    src = np.float32([new_xy[m.queryIdx] for m in good])
-    dst = np.float32([old_xy[m.trainIdx] for m in good])
-    matrix, mask = cv2.findHomography(src, dst, cv2.RANSAC, 4.0)
+    src = np.float32([
+        new_xy[m.queryIdx]
+        for m in good
+    ])
 
-    if matrix is None:
+    dst = np.float32([
+        old_xy[m.trainIdx]
+        for m in good
+    ])
+
+    matrix, mask = cv2.findHomography(
+        src,
+        dst,
+        cv2.RANSAC,
+        4.0,
+    )
+
+    if matrix is None or mask is None:
         return 0, None
 
-    inliers = dst[mask.ravel() == 1]
+    inlier_mask = mask.ravel() == 1
+    inliers = dst[inlier_mask]
 
-    if len(inliers) < 60 or len(inliers) / len(good) < 0.4:
+    if (
+        len(inliers) < 60
+        or len(inliers) / len(good) < 0.4
+    ):
         return 0, None
 
-    # The match must cover the page, not just a shared letterhead
-    all_cells = grid_cells(old_xy, saved["w"], saved["h"])
-    hit_cells = grid_cells(inliers, saved["w"], saved["h"])
+    all_cells = grid_cells(
+        old_xy,
+        saved["w"],
+        saved["h"],
+    )
+
+    hit_cells = grid_cells(
+        inliers,
+        saved["w"],
+        saved["h"],
+    )
+
+    if not all_cells:
+        return 0, None
 
     if len(hit_cells) / len(all_cells) < 0.7:
         return 0, None
 
-    # Many saved printed features must be present
-    found = len({m.trainIdx for i, m in enumerate(good) if mask[i]})
+    found = len({
+        m.trainIdx
+        for i, m in enumerate(good)
+        if inlier_mask[i]
+    })
 
     if found / len(old_xy) < 0.12:
         return 0, None
@@ -258,7 +368,12 @@ def compare(new, saved):
     return len(inliers), matrix
 
 
+# ==================================================
+# FIND SAVED FORM TEMPLATE
+# ==================================================
+
 def find_template(file_hash, fp):
+
     rows = (
         db.table("form_templates")
         .select("*")
@@ -268,27 +383,69 @@ def find_template(file_hash, fp):
         .data
     )
 
+    # Exact image match.
     for row in rows:
         if row["image_hash"] == file_hash:
             return row, None
 
-    best_score, best_row, best_matrix = 0, None, None
+    best_score = 0
+    best_row = None
+    best_matrix = None
 
-    if fp:
+    # Similarity matching.
+    if fp is not None:
+
         for row in rows:
-            score, matrix = compare(fp, row["fingerprint"])
-            if score > best_score:
-                best_score, best_row, best_matrix = score, row, matrix
+
+            saved_fp = row.get("fingerprint")
+
+            if not saved_fp:
+                continue
+
+            try:
+                score, matrix = compare(fp, saved_fp)
+
+                if score > best_score:
+                    best_score = score
+                    best_row = row
+                    best_matrix = matrix
+
+            except Exception as e:
+                print("Template comparison error:", e)
+                continue
 
     return best_row, best_matrix
 
 
 def align(img, fp, saved, matrix):
-    """Warp a new photo so that the saved boxes land in the right places."""
-    scale = min(2.0, max(1.0, max(img.size) / max(saved["w"], saved["h"])))
-    to_small = np.diag([fp["w"] / img.width, fp["h"] / img.height, 1.0])
-    to_output = np.diag([scale, scale, 1.0])
-    size = (int(saved["w"] * scale), int(saved["h"] * scale))
+    """
+    Align a photographed form with its saved template.
+    """
+
+    scale = min(
+        2.0,
+        max(
+            1.0,
+            max(img.size) / max(saved["w"], saved["h"]),
+        ),
+    )
+
+    to_small = np.diag([
+        fp["w"] / img.width,
+        fp["h"] / img.height,
+        1.0,
+    ])
+
+    to_output = np.diag([
+        scale,
+        scale,
+        1.0,
+    ])
+
+    size = (
+        int(saved["w"] * scale),
+        int(saved["h"] * scale),
+    )
 
     warped = cv2.warpPerspective(
         np.array(img.convert("RGB")),
@@ -296,6 +453,7 @@ def align(img, fp, saved, matrix):
         size,
         borderValue=(255, 255, 255),
     )
+
     return Image.fromarray(warped)
 
 
@@ -331,36 +489,111 @@ STANDARD = {
 
 PROFILE_ALIASES = {
     "full_name": [
-        "name", "full name", "applicant name", "name of applicant",
-        "candidate name", "applicant full name",
+        "name",
+        "full name",
+        "applicant name",
+        "name of applicant",
+        "candidate name",
+        "applicant full name",
     ],
+
     "father_name": [
-        "father name", "father's name", "name of father", "father full name",
+        "father name",
+        "father's name",
+        "name of father",
+        "father full name",
     ],
-    "mother_name": ["mother name", "mother's name", "name of mother"],
-    "spouse_name": ["spouse name", "husband name", "wife name"],
-    "date_of_birth": ["date of birth", "dob", "birth date"],
-    "gender": ["gender", "sex"],
-    "age": ["age"],
+
+    "mother_name": [
+        "mother name",
+        "mother's name",
+        "name of mother",
+    ],
+
+    "spouse_name": [
+        "spouse name",
+        "husband name",
+        "wife name",
+    ],
+
+    "date_of_birth": [
+        "date of birth",
+        "dob",
+        "birth date",
+    ],
+
+    "gender": [
+        "gender",
+        "sex",
+    ],
+
+    "age": [
+        "age",
+    ],
+
     "phone": [
-        "phone", "mobile", "mobile number", "phone number",
-        "contact number", "applicant mobile number",
+        "phone",
+        "mobile",
+        "mobile number",
+        "phone number",
+        "contact number",
+        "applicant mobile number",
     ],
+
     "alt_phone": [
-        "alternate phone", "alternative mobile", "alternate mobile number",
+        "alternate phone",
+        "alternative mobile",
+        "alternate mobile number",
     ],
-    "email": ["email", "email address"],
+
+    "email": [
+        "email",
+        "email address",
+    ],
+
     "address": [
-        "address", "residential address", "permanent address",
+        "address",
+        "residential address",
+        "permanent address",
         "present address",
     ],
-    "village_town": ["village", "town", "village town"],
-    "mandal": ["mandal", "taluk", "taluka"],
-    "district": ["district"],
-    "state": ["state"],
-    "pincode": ["pincode", "pin code", "postal code"],
-    "occupation": ["occupation", "profession"],
-    "education": ["education", "qualification", "educational qualification"],
+
+    "village_town": [
+        "village",
+        "town",
+        "village town",
+    ],
+
+    "mandal": [
+        "mandal",
+        "taluk",
+        "taluka",
+    ],
+
+    "district": [
+        "district",
+    ],
+
+    "state": [
+        "state",
+    ],
+
+    "pincode": [
+        "pincode",
+        "pin code",
+        "postal code",
+    ],
+
+    "occupation": [
+        "occupation",
+        "profession",
+    ],
+
+    "education": [
+        "education",
+        "qualification",
+        "educational qualification",
+    ],
 }
 
 
@@ -369,19 +602,28 @@ PROFILE_ALIASES = {
 # ==================================================
 
 def load_local_profile():
-    """Old file-based profile, copied into the database once."""
+
     if os.path.exists(PROFILE_FILE):
+
         try:
-            with open(PROFILE_FILE, encoding="utf-8") as f:
+            with open(
+                PROFILE_FILE,
+                encoding="utf-8",
+            ) as f:
+
                 data = json.load(f)
+
             if isinstance(data, dict):
                 return data
+
         except (json.JSONDecodeError, OSError):
             pass
+
     return {}
 
 
 def load_profile():
+
     rows = (
         db.table("app_users")
         .select("profile")
@@ -389,19 +631,33 @@ def load_profile():
         .execute()
         .data
     )
-    saved = (rows[0]["profile"] if rows else None) or load_local_profile()
+
+    saved = (
+        rows[0]["profile"]
+        if rows
+        else None
+    ) or load_local_profile()
+
     saved = dict(saved)
 
     if "name" in saved and not saved.get("full_name"):
         saved["full_name"] = saved.pop("name")
 
-    # Keep a stable order in the sidebar
-    profile = {key: saved.pop(key, "") or "" for key in STANDARD}
-    profile.update({key: saved[key] or "" for key in sorted(saved)})
+    profile = {
+        key: saved.pop(key, "") or ""
+        for key in STANDARD
+    }
+
+    profile.update({
+        key: saved[key] or ""
+        for key in sorted(saved)
+    })
+
     return profile
 
 
 def save_profile(profile):
+
     (
         db.table("app_users")
         .update({"profile": profile})
@@ -411,34 +667,52 @@ def save_profile(profile):
 
 
 def save_sidebar_field(key):
+
     profile = load_profile()
+
     profile[key] = st.session_state[f"p_{key}"]
+
     save_profile(profile)
 
 
 def to_key(text):
-    return re.sub(r"\W+", "_", text.strip().lower())
+    return re.sub(
+        r"\W+",
+        "_",
+        text.strip().lower(),
+    )
 
 
 def pretty(key):
-    return STANDARD.get(key, key.replace("_", " ").title())
+    return STANDARD.get(
+        key,
+        key.replace("_", " ").title(),
+    )
 
 
 def normalise_label(value):
-    return re.sub(r"[^a-z0-9]", "", str(value).lower())
+    return re.sub(
+        r"[^a-z0-9]",
+        "",
+        str(value).lower(),
+    )
 
 
 # ==================================================
-# LOCAL PROFILE MATCHING
+# PROFILE MATCHING
 # ==================================================
 
 def canonical_profile_key(field_name):
+
     label = normalise_label(field_name)
 
     for key, aliases in PROFILE_ALIASES.items():
+
         if label == normalise_label(key):
             return key
+
         for alias in aliases:
+
             if label == normalise_label(alias):
                 return key
 
@@ -446,35 +720,39 @@ def canonical_profile_key(field_name):
 
 
 def match_saved_value(field_name, profile):
+
     key = canonical_profile_key(field_name)
+
     value = profile.get(key, "")
 
     if value:
         return value
 
-    # Check older custom profile fields.
     label = normalise_label(field_name)
 
     for old_key, old_value in profile.items():
-        if old_value and normalise_label(old_key) == label:
+
+        if (
+            old_value
+            and normalise_label(old_key) == label
+        ):
             return old_value
 
     return None
 
 
 # ==================================================
-# SAVE FORM ANSWERS CALLBACK
+# SAVE FORM ANSWERS
 # ==================================================
 
 def save_form_answers(answers):
-    # Reload the latest profile to avoid overwriting
-    # changes that may have been saved elsewhere.
+
     profile = load_profile()
+
     profile.update(answers)
+
     save_profile(profile)
 
-    # Callback executes before Streamlit recreates
-    # sidebar widgets on the next rerun.
     for key, value in answers.items():
         st.session_state[f"p_{key}"] = value
 
@@ -482,49 +760,66 @@ def save_form_answers(answers):
 
 
 # ==================================================
-# SAVE CUSTOM SIDEBAR DETAIL CALLBACK
+# SAVE CUSTOM SIDEBAR DETAIL
 # ==================================================
 
 def save_custom_detail():
+
     name = st.session_state.get("new_k", "").strip()
+
     value = st.session_state.get("new_v", "").strip()
 
     if not name:
-        st.session_state["custom_save_error"] = "Enter a detail name first."
+        st.session_state["custom_save_error"] = (
+            "Enter a detail name first."
+        )
         return
 
     key = to_key(name)
+
     profile = load_profile()
+
     profile[key] = value
+
     save_profile(profile)
 
-    # Update widget state inside the callback,
-    # before the next script execution.
     st.session_state[f"p_{key}"] = value
+
     st.session_state["custom_save_success"] = True
 
 
 # ==================================================
-# GEMINI REQUEST
+# GEMINI
 # ==================================================
 
 def ask_gemini(contents):
+
+    last_error = None
+
     for attempt in range(4):
+
         try:
+
             return client.models.generate_content(
                 model=MODEL,
                 contents=contents,
-                config={"response_mime_type": "application/json"},
+                config={
+                    "response_mime_type": "application/json",
+                },
             )
-        except Exception as e:
-            print("Gemini error:", e)
-            time.sleep(5 * (attempt + 1))
 
-    st.error(
-        "Google is busy right now. "
-        "Wait a minute, then refresh the page and upload again."
-    )
-    st.stop()
+        except Exception as e:
+
+            last_error = e
+
+            print("Gemini error:", e)
+
+            if attempt < 3:
+                time.sleep(5 * (attempt + 1))
+
+    raise RuntimeError(
+        "Gemini request failed after retries."
+    ) from last_error
 
 
 PROMPT = """
@@ -543,89 +838,150 @@ Keep labels short and coordinates accurate.
 """
 
 
-def parse_fields(text):
-    """Return clean field layouts, or raise ValueError."""
-    data = json.loads(text)
+# ==================================================
+# VALIDATE GEMINI OUTPUT
+# ==================================================
+
+def parse_fields(response_text):
+
+    data = json.loads(response_text)
 
     if not isinstance(data, list) or not data:
-        raise ValueError("Invalid form response")
+        raise ValueError("Invalid form response.")
 
     fields = []
 
     for item in data:
-        if not isinstance(item, dict):
-            raise ValueError("Invalid field")
 
-        label = str(item.get("field_en", "")).strip()
+        if not isinstance(item, dict):
+            raise ValueError("Invalid field.")
+
+        label = str(
+            item.get("field_en", "")
+        ).strip()
+
         if not label:
-            raise ValueError("Missing field label")
+            raise ValueError("Missing field label.")
 
         kind = item.get("type", "text")
-        if kind not in ("text", "number", "date", "signature", "photo"):
+
+        if kind not in (
+            "text",
+            "number",
+            "date",
+            "signature",
+            "photo",
+        ):
             kind = "text"
 
-        field = {"field_en": label, "type": kind}
+        field = {
+            "field_en": label,
+            "type": kind,
+        }
 
         box = item.get("box")
+
         if (
             isinstance(box, list)
             and len(box) == 4
-            and all(isinstance(n, (int, float)) and 0 <= n <= 1000 for n in box)
+            and all(
+                isinstance(n, (int, float))
+                and 0 <= n <= 1000
+                for n in box
+            )
+            and box[0] < box[2]
+            and box[1] < box[3]
         ):
+
             field["box"] = box
 
         fields.append(field)
 
     if not any("box" in field for field in fields):
-        raise ValueError("No positions found")
+        raise ValueError("No valid positions found.")
 
     return fields
 
 
+# ==================================================
+# DETECT AND SAVE NEW FORM
+# ==================================================
+
 def detect_new_form(img, file_hash, fp):
-    """Use one credit only if detection AND saving both succeed."""
+
     detection_id = reserve_credit()
 
     if detection_id is None:
+
         st.warning(
-            USED_MESSAGE if credits_left() == 0
-            else "A form is already being processed, or you made too many "
-                 "attempts today. Please try again later."
+            USED_MESSAGE
+            if credits_left() == 0
+            else (
+                "A form is already being processed, "
+                "or you made too many attempts today. "
+                "Please try again later."
+            )
         )
+
         st.stop()
 
     done = False
 
     try:
-        with st.spinner("Reading the form..."):
-            small = img.copy()
-            small.thumbnail((1400, 1400))
-            resp = ask_gemini([small, PROMPT])
-            fields = parse_fields(resp.text)
 
-            done = bool(db.rpc("finish_detection", {
-                "p_id": detection_id,
-                "p_user": DB_USER,
-                "p_hash": file_hash,
-                "p_fingerprint": fp,
-                "p_fields": fields,
-            }).execute().data)
+        with st.spinner("Reading the form..."):
+
+            small = img.copy()
+
+            small.thumbnail((1400, 1400))
+
+            response = ask_gemini([
+                small,
+                PROMPT,
+            ])
+
+            fields = parse_fields(response.text)
+
+            result = db.rpc(
+                "finish_detection",
+                {
+                    "p_id": detection_id,
+                    "p_user": DB_USER,
+                    "p_hash": file_hash,
+                    "p_fingerprint": fp,
+                    "p_fields": fields,
+                },
+            ).execute()
+
+            done = bool(result.data)
 
         if not done:
-            raise ValueError("Could not save the form")
+            raise RuntimeError(
+                "Could not save the detected form."
+            )
 
         return fields
 
-    except (json.JSONDecodeError, TypeError, ValueError):
+    except Exception as e:
+
+        print("Form detection error:", e)
+
         st.error(
-            "Could not read this form. Try a clearer photo. "
-            "No credit was used."
+            "Could not read or save this form. "
+            "Please try again. No credit was used."
         )
+
         st.stop()
 
     finally:
+
         if not done:
-            release_credit(detection_id)
+
+            try:
+                release_credit(detection_id)
+
+            except Exception as e:
+                print("Credit release error:", e)
 
 
 # ==================================================
@@ -633,6 +989,7 @@ def detect_new_form(img, file_hash, fp):
 # ==================================================
 
 def circle_html(pct, missing):
+
     color = (
         "#e5484d" if pct < 40
         else "#f5a524" if pct < 80
@@ -670,6 +1027,7 @@ st.sidebar.header("My details (saved once)")
 progress_box = st.sidebar.empty()
 
 for key in list(profile.keys()):
+
     profile[key] = st.sidebar.text_input(
         pretty(key),
         profile[key],
@@ -679,31 +1037,62 @@ for key in list(profile.keys()):
     )
 
 
-st.sidebar.caption("Add a detail (value can be empty for now)")
+st.sidebar.caption(
+    "Add a detail (value can be empty for now)"
+)
 
-st.sidebar.text_input("Detail name", key="new_k")
+st.sidebar.text_input(
+    "Detail name",
+    key="new_k",
+)
 
-st.sidebar.text_input("Its value", key="new_v")
+st.sidebar.text_input(
+    "Its value",
+    key="new_v",
+)
 
-st.sidebar.button("Add / Save details", on_click=save_custom_detail)
+st.sidebar.button(
+    "Add / Save details",
+    on_click=save_custom_detail,
+)
+
 
 if st.session_state.get("custom_save_success"):
+
     st.sidebar.success("Detail saved successfully.")
+
     del st.session_state["custom_save_success"]
 
+
 if st.session_state.get("custom_save_error"):
-    st.sidebar.warning(st.session_state["custom_save_error"])
+
+    st.sidebar.warning(
+        st.session_state["custom_save_error"]
+    )
+
     del st.session_state["custom_save_error"]
 
 
 # Existing modules
-bulk_add_ui(profile, save_profile, to_key, STANDARD)
+bulk_add_ui(
+    profile,
+    save_profile,
+    to_key,
+    STANDARD,
+)
 
 photo_ui(USER)
 
 
-# Profile completion
-filled = sum(1 for value in profile.values() if value.strip())
+# ==================================================
+# PROFILE COMPLETION
+# ==================================================
+
+filled = sum(
+    1
+    for value in profile.values()
+    if str(value).strip()
+)
 
 total = len(profile)
 
@@ -712,7 +1101,7 @@ pct = round(100 * filled / total) if total else 0
 missing = [
     pretty(key)
     for key, value in profile.items()
-    if not value.strip()
+    if not str(value).strip()
 ]
 
 progress_box.markdown(
@@ -721,29 +1110,38 @@ progress_box.markdown(
 )
 
 if missing:
-    st.sidebar.caption("Still missing: " + ", ".join(missing))
+
+    st.sidebar.caption(
+        "Still missing: " + ", ".join(missing)
+    )
 
 
 # ==================================================
 # MAIN APPLICATION
 # ==================================================
 
-st.title("Form Helper")
+st.title("ClausLens")
 
 usage_box = st.empty()
 
 
 def show_usage():
+
     left = credits_left()
+
     with usage_box.container():
+
         st.caption(
-            f"New form credits: {left}/{MONTHLY_CREDITS} remaining this month"
+            f"New form credits: "
+            f"{left}/{MONTHLY_CREDITS} remaining this month"
         )
+
         if left == 0:
             st.info(USED_MESSAGE)
 
 
 show_usage()
+
 
 uploaded = st.file_uploader(
     "Upload a photo of the form",
@@ -753,11 +1151,19 @@ uploaded = st.file_uploader(
 
 if uploaded:
 
-    original = ImageOps.exif_transpose(Image.open(uploaded)).convert("RGB")
+    original = ImageOps.exif_transpose(
+        Image.open(uploaded)
+    ).convert("RGB")
 
-    st.image(original, width=300)
+    st.image(
+        original,
+        width=300,
+    )
 
-    file_hash = hashlib.sha256(uploaded.getvalue()).hexdigest()
+    file_hash = hashlib.sha256(
+        uploaded.getvalue()
+    ).hexdigest()
+
     pre = file_hash[:10]
 
 
@@ -767,61 +1173,143 @@ if uploaded:
 
     if st.session_state.get("file") != pre:
 
-        forced_new = st.session_state.get("force_new") == pre
-        fp = fingerprint(original)
-        row, matrix = (None, None) if forced_new else find_template(file_hash, fp)
+        forced_new = (
+            st.session_state.get("force_new") == pre
+        )
 
-        if row:
-            # Saved form: no Gemini call and no credit
-            fields = row["fields"]
-            img = original
-            if matrix is not None:
-                img = align(original, fp, row["fingerprint"], matrix)
-            st.session_state["source"] = "saved"
+        fp = fingerprint(original)
+
+        if forced_new:
+
+            row, matrix = None, None
 
         else:
-            if fp is None:
-                st.error(
-                    "This photo is too blurry or plain to recognise. "
-                    "Take a clearer one. No credit was used."
+
+            row, matrix = find_template(
+                file_hash,
+                fp,
+            )
+
+
+        if row:
+
+            # Saved form: no Gemini and no credit.
+
+            fields = row["fields"]
+
+            img = original
+
+            if (
+                matrix is not None
+                and fp is not None
+                and row.get("fingerprint")
+            ):
+
+                img = align(
+                    original,
+                    fp,
+                    row["fingerprint"],
+                    matrix,
                 )
-                st.stop()
+
+            st.session_state["source"] = "saved"
+
+
+        else:
+
+            # New form: Gemini detection.
 
             if not is_subscribed():
-                st.warning("Subscribe (₹69/month) to read new forms.")
+
+                st.warning(
+                    "Subscribe (₹69/month) to read new forms."
+                )
+
                 st.stop()
 
+
             if credits_left() == 0:
+
                 st.warning(USED_MESSAGE)
+
                 st.stop()
+
 
             st.write("This looks like a new form.")
 
-            if not st.button("Read this new form (uses 1 credit)"):
+
+            if not st.button(
+                "Read this new form (uses 1 credit)"
+            ):
+
                 st.stop()
 
-            fields = detect_new_form(original, file_hash, fp)
+
+            fields = detect_new_form(
+                original,
+                file_hash,
+                fp,
+            )
+
             img = original
+
             st.session_state["source"] = "new"
-            st.session_state.pop("force_new", None)
+
+            st.session_state.pop(
+                "force_new",
+                None,
+            )
+
             show_usage()
 
+
+        # Fill from saved profile.
+
         for i, field in enumerate(fields):
-            field["value"] = match_saved_value(field["field_en"], profile)
-            st.session_state.pop(f"{pre}_f{i}", None)
+
+            field["value"] = match_saved_value(
+                field["field_en"],
+                profile,
+            )
+
+            st.session_state.pop(
+                f"{pre}_f{i}",
+                None,
+            )
+
 
         st.session_state["fields"] = fields
+
         st.session_state["form_img"] = img
+
         st.session_state["file"] = pre
+
 
     img = st.session_state["form_img"]
 
-    if st.session_state.get("source") == "saved":
-        st.success("Saved form recognised. No credit used.")
 
-        if credits_left() and st.button("Wrong form? Treat it as new"):
+    # ==============================================
+    # SAVED FORM MESSAGE
+    # ==============================================
+
+    if st.session_state.get("source") == "saved":
+
+        st.success(
+            "Saved form recognised. No credit used."
+        )
+
+        if (
+            credits_left() > 0
+            and st.button("Wrong form? Treat it as new")
+        ):
+
             st.session_state["force_new"] = pre
-            st.session_state.pop("file", None)
+
+            st.session_state.pop(
+                "file",
+                None,
+            )
+
             st.rerun()
 
 
@@ -831,18 +1319,34 @@ if uploaded:
 
     to_remember = {}
 
-    for i, field in enumerate(st.session_state["fields"]):
+    for i, field in enumerate(
+        st.session_state["fields"]
+    ):
 
-        if field["type"] in ("signature", "photo"):
+        if field["type"] in (
+            "signature",
+            "photo",
+        ):
             continue
 
+
         key = f"{pre}_f{i}"
+
         label = field["field_en"]
 
-        if key not in st.session_state:
-            st.session_state[key] = field.get("value") or ""
 
-        val = st.text_input(label, key=key)
+        if key not in st.session_state:
+
+            st.session_state[key] = (
+                field.get("value") or ""
+            )
+
+
+        val = st.text_input(
+            label,
+            key=key,
+        )
+
 
         sensitive = re.search(
             r"aadhaar|aadhar|\bpan\b|account|ifsc|caste|religion",
@@ -850,12 +1354,21 @@ if uploaded:
             re.I,
         )
 
+
         if (
-            field["type"] in ("text", "number", "date")
+            field["type"] in (
+                "text",
+                "number",
+                "date",
+            )
             and val.strip()
             and not sensitive
         ):
-            profile_key = canonical_profile_key(field["field_en"])
+
+            profile_key = canonical_profile_key(
+                field["field_en"]
+            )
+
             to_remember[profile_key] = val.strip()
 
 
@@ -869,11 +1382,15 @@ if uploaded:
         args=(to_remember,),
     )
 
+
     if "profile_save_success" in st.session_state:
+
         st.success(
-            f"Saved {st.session_state['profile_save_success']} "
+            f"Saved "
+            f"{st.session_state['profile_save_success']} "
             "details to your profile."
         )
+
         del st.session_state["profile_save_success"]
 
 
@@ -885,14 +1402,25 @@ if uploaded:
 
     vals = [
         ""
-        if field["type"] in ("signature", "photo")
-        else str(st.session_state.get(f"{pre}_f{i}") or "")
-        for i, field in enumerate(st.session_state["fields"])
+        if field["type"] in (
+            "signature",
+            "photo",
+        )
+        else str(
+            st.session_state.get(
+                f"{pre}_f{i}"
+            ) or ""
+        )
+        for i, field in enumerate(
+            st.session_state["fields"]
+        )
     ]
+
 
     preview = None
 
     try:
+
         pdf_bytes, preview = overlay_pdf(
             img,
             st.session_state["fields"],
@@ -900,22 +1428,28 @@ if uploaded:
             USER,
         )
 
+
         st.image(
             preview,
             caption="Preview: answers on your form",
             use_container_width=True,
         )
 
+
         st.download_button(
             "Download form with answers (print)",
             data=pdf_bytes,
             file_name="form_with_answers.pdf",
-            mime="application/pdf",
+            mime="image/png",
             key="ov",
         )
 
+
     except Exception as e:
-        st.error(f"Could not place answers on the form: {e}")
+
+        st.error(
+            f"Could not place answers on the form: {e}"
+        )
 
 
     # ==============================================
@@ -925,13 +1459,18 @@ if uploaded:
     if preview is not None:
 
         png = io.BytesIO()
-        preview.save(png, format="PNG")
+
+        preview.save(
+            png,
+            format="PNG",
+        )
+
 
         st.download_button(
             "Download as image (PNG)",
             data=png.getvalue(),
             file_name="form_with_answers.png",
-            mime="image/png",
+            mime="application/pdf",
             key="ovpng",
         )
 
@@ -944,6 +1483,8 @@ if uploaded:
 
     st.info(
         f"{len(fields)} blanks found | "
-        f"{sum(1 for field in fields if field.get('box'))} have positions | "
-        f"{sum(1 for i in range(len(fields)) if st.session_state.get(f'{pre}_f{i}'))} have an answer"
+        f"{sum(1 for field in fields if field.get('box'))} "
+        f"have positions | "
+        f"{sum(1 for i in range(len(fields)) if st.session_state.get(f'{pre}_f{i}'))} "
+        f"have an answer"
     )
