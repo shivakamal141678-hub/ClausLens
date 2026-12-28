@@ -308,6 +308,9 @@ def release_credit(detection_id):
 if DB_USER == st.secrets.get("ADMIN_EMAIL", "").lower():
     with st.sidebar.expander("Admin"):
         admin_panel(db, today_ist(), add_months)
+        with st.sidebar.expander("Upgrade to Premium – ₹69/month"):
+    paywall(db, DB_USER)
+
 
 # ==================================================
 # IMAGE FINGERPRINTING
