@@ -8,7 +8,7 @@ import os
 import re
 import time
 import traceback
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import cv2
@@ -20,6 +20,7 @@ from supabase import create_client
 
 from photo import photo_ui
 from details import bulk_add_ui
+from billing import paywall, admin_panel
 
 
 # ==================================================
@@ -30,14 +31,15 @@ IST = ZoneInfo("Asia/Kolkata")
 
 MODEL = "gemini-3.5-flash-lite"
 
-MONTHLY_CREDITS = 1
+WEEKLY_CREDITS = 1
 DAILY_ATTEMPTS = 20
 
 USED_MESSAGE = (
-    "You've used your new form detection credit for this month. "
+    "You've used your new form detection credit for this week. "
     "You can still reuse saved forms and your personal profile "
-    "details without limits."
+    "and update the details without limits."
 )
+
 
 STANDARD = {
     "full_name": "Full name",
@@ -236,27 +238,8 @@ def add_months(start, months):
 
 
 def period_start():
-    start = date.fromisoformat(
-        account["billing_start"]
-    )
-
     today = today_ist()
-
-    months = (
-        (today.year - start.year) * 12
-        + today.month - start.month
-    )
-
-    if add_months(start, months) > today:
-        months -= 1
-
-    return add_months(
-        start,
-        max(0, months),
-    )
-
-
-def is_subscribed():
+    return today - timedelta(days=today.weekday())
     # Temporary testing mode.
     # Enable subscription checks after payment integration.
     if not st.secrets.get("REQUIRE_SUBSCRIPTION", False):
@@ -286,7 +269,7 @@ def credits_left():
 
     return max(
         0,
-        MONTHLY_CREDITS - len(used),
+        WEEKLY_CREDITS - len(used),
     )
 
 
@@ -296,7 +279,7 @@ def reserve_credit():
         {
             "p_user": DB_USER,
             "p_period": period_start().isoformat(),
-            "p_limit": MONTHLY_CREDITS,
+            "p_limit": WEEKLY_CREDITS,
             "p_daily": DAILY_ATTEMPTS,
         },
     ).execute()
@@ -308,7 +291,6 @@ def reserve_credit():
 
     return data
 
-
 def release_credit(detection_id):
     (
         db.table("detections")
@@ -319,6 +301,13 @@ def release_credit(detection_id):
         .execute()
     )
 
+# ==================================================
+# ADMIN PANEL
+# ==================================================
+
+if DB_USER == st.secrets.get("ADMIN_EMAIL", "").lower():
+    with st.sidebar.expander("Admin"):
+        admin_panel(db, today_ist(), add_months)
 
 # ==================================================
 # IMAGE FINGERPRINTING
@@ -1097,7 +1086,7 @@ def show_usage():
     with usage_box.container():
         st.caption(
             f"New form credits: "
-            f"{left}/{MONTHLY_CREDITS} remaining this month"
+            f"{left}/{WEEKLY_CREDITS} remaining this week"
         )
 
         if left == 0:
@@ -1181,11 +1170,7 @@ if uploaded:
 
         else:
             # New form: Gemini detection.
-            if not is_subscribed():
-                st.warning(
-                    "Subscribe (₹69/month) to read new forms."
-                )
-                st.stop()
+            
 
             if credits_left() == 0:
                 st.warning(USED_MESSAGE)
