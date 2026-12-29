@@ -2,6 +2,7 @@ from comp import declare
 import base64
 import hashlib
 from pathlib import Path
+from billing import paywall
 
 import pymupdf
 import streamlit as st
@@ -451,6 +452,7 @@ if f:
             key="undo_btn"
         )
 
+    
     # Apply PDF edit
     if enter_clicked and can_enter:
         reservation = None
@@ -504,9 +506,17 @@ if f:
 
                 if not reservation["allowed"]:
                     st.error(
-                        "You've reached your daily limit of 10 PDF edits. "
-                        "Upgrade to Premium for unlimited editing."
+                        "You've reached your daily limit of 10 PDF edits."
                     )
+
+                    st.info(
+                        "Upgrade to Premium for ₹69/month "
+                        "and get unlimited PDF editing."
+                    )
+
+                    with st.expander("Upgrade to Premium – ₹69/month"):
+                        paywall(db, email)
+
                 else:
                     st.session_state.history.append(
                         st.session_state.pdf
@@ -538,44 +548,3 @@ if f:
         finally:
             if committed_doc:
                 committed_doc.close()
-
-    # Undo
-    if undo_clicked and st.session_state.history:
-        st.session_state.pdf = st.session_state.history.pop()
-
-        if st.session_state.log:
-            st.session_state.log.pop()
-
-        st.session_state.n += 1
-        st.session_state.key = None
-        st.rerun()
-
-    # Applied edits
-    if st.session_state.log:
-        st.subheader(f"Applied edits ({len(st.session_state.log)})")
-        for i, c in enumerate(st.session_state.log, 1):
-            st.write(f"{i}. {c}")
-
-    # Final PDF preview
-    with st.expander("Final PDF preview (this is what you will print)"):
-        final = pymupdf.open(
-            stream=st.session_state.pdf,
-            filetype="pdf"
-        )
-        st.image(final[pno].get_pixmap(dpi=100).tobytes("png"))
-        final.close()
-
-    # Pending edit warning
-    if can_enter:
-        st.info(
-            "You have a typed edit that is not applied yet. "
-            "Press ✓ Enter first, or it won't be in the download."
-        )
-
-    # Download
-    st.download_button(
-        "Save PDF to print",
-        st.session_state.pdf,
-        f"{Path(f.name).stem}_edited.pdf",
-        mime="application/pdf"
-    )

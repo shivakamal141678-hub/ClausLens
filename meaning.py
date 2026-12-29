@@ -2,6 +2,7 @@
 from comp import declare
 import base64
 import hashlib
+from billing import paywall
 import io
 import threading
 import unicodedata
@@ -635,20 +636,20 @@ if file:
     sentence = st.session_state.get("wh_sentence", "")
     meaning = ""
 
-    if word:
+    word_limit_hit = False
+    meaning = ""
 
+    if word:
         key = word_key(word, sentence, lang)
         failed = st.session_state.get("wh_failed")
 
         if failed and failed[0] == key:
-
             meaning = (
                 get_store().get("word", key)
                 or failed[1]
             )
 
         else:
-
             try:
                 meaning = explain(
                     word,
@@ -656,7 +657,11 @@ if file:
                     lang,
                 )
 
-            except (LimitReached, LoginNeeded) as e:
+            except LimitReached as e:
+                meaning = str(e)
+                word_limit_hit = True
+
+            except LoginNeeded as e:
                 meaning = str(e)
 
             except Exception as e:
@@ -676,6 +681,15 @@ if file:
         meaning=meaning,
         key="picker",
     )
+
+    # Word meaning upgrade option
+    if word_limit_hit:
+        st.warning(
+            "You've reached your daily word explanation limit."
+        )
+
+        with st.expander("Upgrade to Premium – ₹69/month"):
+            paywall(get_db(), get_email())
 
     # ---------------------------------
     # Explain diagrams
@@ -714,7 +728,15 @@ if file:
                             lang,
                         )
 
-            except (LimitReached, LoginNeeded) as e:
+            except LimitReached as e:
+                st.sidebar.warning(str(e))
+
+                with st.sidebar.expander(
+                    "Upgrade to Premium – ₹69/month"
+                ):
+                    paywall(get_db(), get_email())
+
+            except LoginNeeded as e:
                 st.sidebar.warning(str(e))
 
             except Exception as e:
@@ -722,55 +744,3 @@ if file:
 
         if result:
             st.sidebar.write(result)
-
-else:
-    st.info(
-        "Upload a PDF using the sidebar to start reading."
-    )
-
-
-# ---------------------------------
-# Remaining daily usage
-# ---------------------------------
-email = get_email()
-
-if email:
-
-    try:
-        db = get_db()
-        premium = is_premium(db, email)
-
-        word_limit = get_limit("word", premium)
-        diagram_limit = get_limit("diagram", premium)
-
-        words_left = remaining_usage(
-            db,
-            email,
-            "word",
-            premium,
-        )
-
-        diagrams_left = remaining_usage(
-            db,
-            email,
-            "diagram",
-            premium,
-        )
-
-        plan_name = "Premium" if premium else "Free"
-
-        usage_box.caption(
-            f"{plan_name} · "
-            f"Words: {words_left}/{word_limit} · "
-            f"Diagrams: {diagrams_left}/{diagram_limit}"
-        )
-
-    except Exception as e:
-        usage_box.warning(
-            f"Could not load usage: {e}"
-        )
-
-else:
-    usage_box.warning(
-        "Log in with Google to get new explanations."
-    )
