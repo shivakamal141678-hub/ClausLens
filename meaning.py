@@ -170,7 +170,7 @@ def cached_or_generate(kind, key, call):
             raise
 
         # Save the successful result in cache.
-        store.set(kind, key, result)
+        get_store().set(kind, key, result)
 
         # Only successful new explanations consume usage.
         finish_usage(
