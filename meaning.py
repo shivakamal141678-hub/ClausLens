@@ -558,6 +558,9 @@ html, body {
 # ---------------------------------
 # Sidebar settings
 # ---------------------------------
+if st.button("🏠 Home", key="go_home"):
+    st.switch_page("home.py")
+
 file = st.sidebar.file_uploader(
     "Upload or replace a book",
     type="pdf",
