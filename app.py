@@ -1190,8 +1190,8 @@ if uploaded:
             if credits_left() == 0:
                 st.warning(USED_MESSAGE)
                 if not form_premium:
-                    if st.session_state.get("form_scrolled") != pre:
-                        st.session_state["form_scrolled"] = pre
+                    if st.session_state.get("form_scrolled") != uploaded.file_id:
+                        st.session_state["form_scrolled"] = uploaded.file_id
                         import time
                         import streamlit.components.v1 as form_js
                         form_js.html(f"""<script>
