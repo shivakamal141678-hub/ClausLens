@@ -6,6 +6,34 @@ from pathlib import Path
 import pymupdf
 import streamlit as st
 import streamlit.components.v1 as components
+from subscription import (
+    get_db,
+    get_email,
+    is_premium,
+    reserve_usage,
+    finish_usage,
+    remaining_usage,
+)
+st.title("PDF Editor")
+# Subscription and daily usage
+email = get_email()
+
+if not email:
+    st.warning("Please log in with Google to use the PDF Editor.")
+    st.stop()
+
+db = get_db()
+premium = is_premium(db, email)
+
+limit = 10
+remaining = remaining_usage(
+    db, email, "pdf_edit", premium
+)
+
+if premium:
+    st.caption("Premium · Unlimited PDF edits")
+else:
+    st.caption(f"Free plan · {remaining}/{limit} edits remaining today")
 
 preview = declare(
     "preview_widget", path=str(Path(__file__).parent / "preview_widget"))
@@ -412,14 +440,51 @@ if f:
         undo_clicked = c2.button("↶ Undo", disabled=not st.session_state.history,
                                  key="undo_btn")
 
+    
     if enter_clicked and can_enter:
-        st.session_state.history.append(st.session_state.pdf)
-        st.session_state.log.append(f"{find[:30]}  →  {new.splitlines()[0][:30]}")
-        st.session_state.pdf = pdoc.tobytes(garbage=3, deflate=True)
+        reservation = reserve_usage(
+            db, email, "pdf_edit", premium
+        )
+
+        if not reservation["allowed"]:
+            st.error(
+                "You've reached your daily limit of 10 PDF edits. "
+                "Upgrade to Premium for unlimited editing."
+            )
+            st.stop()
+
+        try:
+            st.session_state.history.append(st.session_state.pdf)
+            st.session_state.log.append(
+                f"{find[:30]}  →  {new.splitlines()[0][:30]}"
+            )
+            st.session_state.pdf = pdoc.tobytes(
+                garbage=3, deflate=True
+            )
+
+            finish_usage(
+                db, email, reservation["id"], True
+            )
+
+            st.session_state.n += 1
+            st.session_state.key = None
+            st.session_state.flash = "Edit applied. You can make the next one."
+            st.rerun()
+
+        except Exception:
+            finish_usage(
+                db, email, reservation["id"], False
+            )
+            raise
+
+    if undo_clicked and st.session_state.history:
+        st.session_state.pdf = st.session_state.history.pop()
+        if st.session_state.log:
+            st.session_state.log.pop()
         st.session_state.n += 1
         st.session_state.key = None
-        st.session_state.flash = "Edit applied. You can make the next one."
         st.rerun()
+
 
     if undo_clicked and st.session_state.history:
         st.session_state.pdf = st.session_state.history.pop()
