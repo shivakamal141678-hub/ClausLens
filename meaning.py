@@ -249,20 +249,21 @@ def explain(word, sentence, lang):
         client = genai.Client()
 
         reply = client.models.generate_content(
-            model=MODEL,
-            contents=(
-                f"Explain '{tidy(word)}' in this context: "
-                f"'{context}'. "
-                f"Use simple {lang}. Give only its direct "
-                "contextual meaning in 1-2 lines. "
-                "For amounts, dates and symbols, explain "
-                "their meaning in context, not their notation."
-            ),
-            config=types.GenerateContentConfig(
-                max_output_tokens=60,
-                temperature=0.2,
-            ),
-        )
+    model=MODEL,
+    contents=(
+        f"Explain '{tidy(word)}' in this context: "
+        f"'{context}'. "
+        f"Use simple {lang}. "
+        "Give only the direct meaning in ONE short sentence. "
+        "Maximum 20 words. No examples or extra details. "
+        "For amounts, dates and symbols, explain their contextual meaning."
+    ),
+    config=types.GenerateContentConfig(
+        max_output_tokens=35,
+        temperature=0.2,
+    ),
+)
+        
 
         return reply.text
 
@@ -272,18 +273,6 @@ def explain(word, sentence, lang):
         call,
     )
 
-
-# ---------------------------------
-# AI: Explain diagrams on a PDF page
-# ---------------------------------
-def diagram_key(file_id, page, question, lang):
-    return make_key(
-        MODEL,
-        file_id,
-        page,
-        tidy(question).casefold(),
-        lang,
-    )
 
 
 def explain_diagram(
@@ -307,21 +296,20 @@ def explain_diagram(
         writer.write(one)
 
         prompt = (
-            "Explain only the diagrams, charts, images or "
-            "other visual content on this page. "
-            "Do not teach or summarise the rest of the page. "
-            "If there is no visual content, say so in one line. "
+            "Explain only the important visual content on this page. "
+            "Ignore unrelated text. "
+            "If no visual exists, say so briefly. "
         )
 
         if tidy(question):
             prompt += (
-                f"The reader asks about the visuals: "
-                f"{tidy(question)[:300]} "
+                f"Question: {tidy(question)[:200]}. "
             )
 
         prompt += (
-            f"Reply in simple {lang}, "
-            "in at most 8 short lines."
+            f"Use simple {lang}. "
+            "Give at most 3 short bullet points. "
+            "No introduction or unnecessary details."
         )
 
         client = genai.Client()
@@ -336,7 +324,7 @@ def explain_diagram(
                 prompt,
             ],
             config=types.GenerateContentConfig(
-                max_output_tokens=600,
+                max_output_tokens=120,
                 temperature=0.2,
             ),
         )
@@ -355,392 +343,3 @@ def explain_diagram(
         key,
         call,
     )
-
-
-# ---------------------------------
-# Main application layout
-# ---------------------------------
-st.markdown("""
-<style>
-.block-container {
-    max-width: 100% !important;
-    padding: 2rem 4px 0 !important;
-}
-header[data-testid="stHeader"] {
-    height: 2rem;
-}
-.block-container [data-testid="stVerticalBlock"] {
-    gap: 0.25rem;
-}
-</style>
-""", unsafe_allow_html=True)
-
-
-# ---------------------------------
-# ClausLens animated brand
-# ---------------------------------
-components.html("""
-<!DOCTYPE html>
-<html>
-<head>
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<style>
-* {
-    box-sizing: border-box;
-}
-
-html, body {
-    margin: 0;
-    padding: 0;
-    background: transparent;
-    font-family: Arial, sans-serif;
-}
-
-.brand {
-    display: flex;
-    align-items: center;
-    gap: 14px;
-    height: 78px;
-    padding: 5px;
-}
-
-.book {
-    width: 58px;
-    height: 54px;
-    position: relative;
-    flex-shrink: 0;
-    perspective: 500px;
-    animation: float 3.5s ease-in-out infinite;
-}
-
-.cover {
-    position: absolute;
-    width: 48px;
-    height: 36px;
-    left: 5px;
-    top: 9px;
-    background: linear-gradient(145deg, #3b7654, #173626);
-    border-radius: 5px 7px 7px 5px;
-    box-shadow: 0 5px 14px #17362630;
-}
-
-.left {
-    position: absolute;
-    left: 9px;
-    top: 12px;
-    width: 21px;
-    height: 30px;
-    background: #f5f0df;
-    border-radius: 3px 0 0 3px;
-    z-index: 2;
-}
-
-.right {
-    position: absolute;
-    left: 30px;
-    top: 12px;
-    width: 21px;
-    height: 30px;
-    background: #fffdf5;
-    border-radius: 0 3px 3px 0;
-    z-index: 2;
-}
-
-.left::after,
-.right::after {
-    content: "";
-    position: absolute;
-    left: 5px;
-    top: 8px;
-    width: 11px;
-    height: 1px;
-    background: #b8b09c;
-    box-shadow:
-        0 5px 0 #b8b09c,
-        0 10px 0 #b8b09c;
-}
-
-.flip {
-    position: absolute;
-    left: 30px;
-    top: 12px;
-    width: 21px;
-    height: 30px;
-    background: #eee6d1;
-    border-radius: 0 3px 3px 0;
-    transform-origin: left center;
-    backface-visibility: hidden;
-    z-index: 4;
-    animation: turnPage 2.8s ease-in-out infinite;
-}
-
-@keyframes turnPage {
-    0%, 10% {
-        transform: rotateY(0deg);
-    }
-    45%, 60% {
-        transform: rotateY(-175deg);
-    }
-    90%, 100% {
-        transform: rotateY(0deg);
-    }
-}
-
-@keyframes float {
-    0%, 100% {
-        transform: translateY(0);
-    }
-    50% {
-        transform: translateY(-3px);
-    }
-}
-
-.name {
-    color: #244b36;
-    font-size: 27px;
-    font-weight: 800;
-    letter-spacing: -1px;
-    line-height: 1.15;
-}
-
-.tagline {
-    color: #77796e;
-    font-size: 10px;
-    letter-spacing: 1.4px;
-    margin-top: 6px;
-    font-weight: 600;
-}
-
-@media (prefers-color-scheme: dark) {
-    .name {
-        color: #e5eddf;
-    }
-    .tagline {
-        color: #a9b4a7;
-    }
-}
-
-@media (prefers-reduced-motion: reduce) {
-    .book, .flip {
-        animation: none;
-    }
-}
-
-.brand {
-    zoom: 0.55;
-}
-
-.tagline {
-    display: none;
-}
-</style>
-</head>
-
-<body>
-<div class="brand">
-    <div class="book">
-        <div class="cover"></div>
-        <div class="left"></div>
-        <div class="right"></div>
-        <div class="flip"></div>
-    </div>
-
-    <div class="brand-text">
-        <div class="name">ClausLens</div>
-        <div class="tagline">READ. UNDERSTAND. LEARN.</div>
-    </div>
-</div>
-</body>
-</html>
-""", height=44, scrolling=False)
-
-
-# ---------------------------------
-# Sidebar settings
-# ---------------------------------
-file = st.sidebar.file_uploader(
-    "Upload or replace a book",
-    type="pdf",
-)
-
-lang = st.sidebar.radio(
-    "Meaning in",
-    ["English", "Telugu", "Hindi"],
-)
-
-usage_box = st.sidebar.empty()
-
-
-# ---------------------------------
-# PDF reader
-# ---------------------------------
-if file:
-
-    pdf_bytes = file.getvalue()
-    file_id = hashlib.sha256(pdf_bytes).hexdigest()
-
-    reader = PdfReader(io.BytesIO(pdf_bytes))
-    total_pages = len(reader.pages)
-
-    if st.session_state.get("wh_file") != file_id:
-        st.session_state.wh_file = file_id
-        st.session_state.wh_page = 1
-        st.session_state.wh_word = ""
-        st.session_state.wh_sentence = ""
-        st.session_state.wh_last_event = None
-        st.session_state.wh_failed = None
-
-    event = st.session_state.get("picker")
-
-    if isinstance(event, dict):
-
-        event_id = event.get("event_id")
-
-        if (
-            event_id
-            and event_id != st.session_state.wh_last_event
-        ):
-
-            st.session_state.wh_last_event = event_id
-
-            if event.get("action") == "page":
-
-                new_page = event.get("page", 1)
-
-                if isinstance(new_page, int):
-                    st.session_state.wh_page = min(
-                        max(1, new_page),
-                        total_pages,
-                    )
-
-            elif event.get("action") == "word":
-
-                st.session_state.wh_word = event.get(
-                    "word", ""
-                )
-
-                st.session_state.wh_sentence = event.get(
-                    "sentence", ""
-                )
-
-                st.session_state.wh_failed = None
-
-    page = min(
-        max(1, st.session_state.get("wh_page", 1)),
-        total_pages,
-    )
-
-    st.session_state.wh_page = page
-
-    word = st.session_state.get("wh_word", "")
-    sentence = st.session_state.get("wh_sentence", "")
-    meaning = ""
-
-    word_limit_hit = False
-    meaning = ""
-
-    if word:
-        key = word_key(word, sentence, lang)
-        failed = st.session_state.get("wh_failed")
-
-        if failed and failed[0] == key:
-            meaning = (
-                get_store().get("word", key)
-                or failed[1]
-            )
-
-        else:
-            try:
-                meaning = explain(
-                    word,
-                    sentence,
-                    lang,
-                )
-
-            except LimitReached as e:
-                meaning = str(e)
-                word_limit_hit = True
-
-            except LoginNeeded as e:
-                meaning = str(e)
-
-            except Exception as e:
-                meaning = f"Error: {e}"
-                st.session_state.wh_failed = (
-                    key,
-                    meaning,
-                )
-
-    pdf = base64.b64encode(pdf_bytes).decode("ascii")
-
-    picker(
-        pdf=pdf,
-        page=page,
-        total_pages=total_pages,
-        word=word,
-        meaning=meaning,
-        key="picker",
-    )
-
-    # Word meaning upgrade option
-    if word_limit_hit:
-        st.warning(
-            "You've reached your daily word explanation limit."
-        )
-
-        with st.expander("Upgrade to Premium – ₹69/month"):
-            paywall(get_db(), get_email())
-
-    # ---------------------------------
-    # Explain diagrams
-    # ---------------------------------
-    if st.sidebar.toggle("Explain diagrams"):
-
-        question = st.sidebar.text_input(
-            "Ask about this page (optional)",
-            max_chars=300,
-        )
-
-        result = get_store().get(
-            "diagram",
-            diagram_key(
-                file_id,
-                page,
-                question,
-                lang,
-            ),
-        )
-
-        if (
-            result is None
-            and st.sidebar.button("Explain this page")
-        ):
-
-            try:
-                with st.sidebar:
-                    with st.spinner("Reading the page..."):
-
-                        result = explain_diagram(
-                            pdf_bytes,
-                            file_id,
-                            page,
-                            question,
-                            lang,
-                        )
-
-            except LimitReached as e:
-                st.sidebar.warning(str(e))
-
-                with st.sidebar.expander(
-                    "Upgrade to Premium – ₹69/month"
-                ):
-                    paywall(get_db(), get_email())
-
-            except LoginNeeded as e:
-                st.sidebar.warning(str(e))
-
-            except Exception as e:
-                st.sidebar.error(f"Error: {e}")
-
-        if result:
-            st.sidebar.write(result)
