@@ -59,7 +59,7 @@ def render_premium_benefits(premium=False):
 <div class="plan paid">
   <h4>⭐ Premium · ₹69/month{paid_tag}</h4>
   <ul>
-    <li>✅ Same form features as Free</li>
+    <li>📝 <b>10</b> new forms a week</li>
     <li>✏️ <b>Unlimited</b> PDF edits</li>
     <li>📖 <b>100</b> word meanings a day</li>
     <li>📊 <b>6</b> diagrams a day</li>

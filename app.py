@@ -1,4 +1,3 @@
-
 import base64
 import calendar
 import hashlib
@@ -1102,6 +1101,13 @@ def show_usage():
             st.info(USED_MESSAGE)
 
 
+from subscription import is_premium
+from plan_ui import render_premium_benefits
+
+form_premium = is_premium(db, DB_USER)
+if form_premium:
+    WEEKLY_CREDITS = 10
+
 show_usage()
 
 
@@ -1183,6 +1189,17 @@ if uploaded:
 
             if credits_left() == 0:
                 st.warning(USED_MESSAGE)
+                if not form_premium:
+                    if st.session_state.get("form_scrolled") != pre:
+                        st.session_state["form_scrolled"] = pre
+                        import time
+                        import streamlit.components.v1 as form_js
+                        form_js.html(f"""<script>
+                // {time.time()}
+                setTimeout(() => window.frameElement.scrollIntoView({{behavior: "smooth"}}), 600);
+                </script>""", height=1)
+                    render_premium_benefits()
+                    paywall(db, DB_USER)
                 st.stop()
 
             st.write(
