@@ -762,6 +762,25 @@ if file:
 
         if not premium:
             st.caption("Use Buy Premium in the sidebar.")
+            if not st.session_state.get("wm_limit_opened"):
+                st.session_state["wm_limit_opened"] = True
+                import streamlit.components.v1 as limit_js
+                with st.sidebar:
+                    limit_js.html("""<script>
+            setTimeout(() => {
+              const doc = window.parent.document;
+              const bar = doc.querySelector('[data-testid="stSidebar"]');
+              if (bar && bar.getAttribute("aria-expanded") !== "true") {
+                const btn = doc.querySelector('[data-testid="stExpandSidebarButton"], [data-testid="stSidebarCollapsedControl"] button, [data-testid="collapsedControl"] button');
+                if (btn) btn.click();
+              }
+              setTimeout(() => window.frameElement.scrollIntoView({behavior: "smooth"}), 500);
+            }, 600);
+            </script>""", height=1)
+                    if not st.session_state.get("wm_show_paywall"):
+                        st.session_state["wm_show_paywall"] = True
+                        render_premium_benefits()
+                        paywall(usage_db, email)
 
     # ---------------------------------
     # Explain diagrams
