@@ -559,6 +559,7 @@ html, body {
 # Sidebar settings
 # ---------------------------------
 if st.button("🏠 Home", key="go_home"):
+    st.session_state.pop("first_pdf", None)
     st.switch_page("home.py")
 
 file = st.sidebar.file_uploader(
@@ -570,7 +571,9 @@ file = st.sidebar.file_uploader(
 import streamlit.components.v1 as sidebar_js
 
 pdf_id = f"{file.name}-{file.size}" if file else "none"
-with st.sidebar:
+if file:
+    st.session_state.setdefault("first_pdf", pdf_id)
+if not file or pdf_id == st.session_state["first_pdf"]:
     sidebar_js.html("""<script>
 // PDF_ID
 const wantOpen = WANT_OPEN;
