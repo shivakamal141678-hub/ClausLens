@@ -1,6 +1,7 @@
 from comp import declare
 import base64
 import hashlib
+from plan_ui import render_plan_card, render_premium_benefits
 from billing import paywall
 import io
 import threading
@@ -569,6 +570,47 @@ lang = st.sidebar.radio(
 
 usage_box = st.sidebar.empty()
 
+email = get_email()
+if email:
+    usage_db = get_db()
+    premium = is_premium(usage_db, email)
+    word_left = remaining_usage(usage_db, email, "word", premium)
+    diagram_left = remaining_usage(usage_db, email, "diagram", premium)
+    word_limit = get_limit("word", premium)
+    diagram_limit = get_limit("diagram", premium)
+
+    with usage_box.container():
+        render_plan_card(
+            "Word Meaning",
+            premium,
+            [
+                f"{word_left}/{word_limit} word explanations remaining today.",
+                f"{diagram_left}/{diagram_limit} diagram explanations remaining today.",
+                "Saved explanations do not use daily credits.",
+            ],
+        )
+
+    if not premium:
+        if st.sidebar.button(
+            "Buy Premium – ₹69/month",
+            type="primary",
+            width="stretch",
+            key="wm_buy_premium",
+        ):
+            st.session_state.wm_show_paywall = True
+
+        if st.session_state.get("wm_show_paywall"):
+            with st.sidebar:
+                render_premium_benefits()
+                paywall(usage_db, email)
+else:
+    with usage_box.container():
+        render_plan_card(
+            "Word Meaning",
+            False,
+            ["Log in with Google to generate new explanations."],
+        )
+
 
 # ---------------------------------
 # PDF reader
@@ -687,8 +729,8 @@ if file:
             "You've reached your daily word explanation limit."
         )
 
-        with st.expander("Upgrade to Premium – ₹69/month"):
-            paywall(get_db(), get_email())
+        if not premium:
+            st.caption("Use Buy Premium in the sidebar.")
 
     # ---------------------------------
     # Explain diagrams
@@ -729,11 +771,6 @@ if file:
 
             except LimitReached as e:
                 st.sidebar.warning(str(e))
-
-                with st.sidebar.expander(
-                    "Upgrade to Premium – ₹69/month"
-                ):
-                    paywall(get_db(), get_email())
 
             except LoginNeeded as e:
                 st.sidebar.warning(str(e))
