@@ -3,6 +3,7 @@ import base64
 import hashlib
 from pathlib import Path
 from billing import paywall
+from plan_ui import render_premium_benefits
 
 import pymupdf
 import streamlit as st
@@ -424,12 +425,6 @@ if f:
         st.rerun()
 
    
-    if rects and new:
-        b1, b2, b3, b4 = st.columns(4)
-        b1.button("←", on_click=nudge, args=(-1, 0), key="n_left")
-        b2.button("↑", on_click=nudge, args=(0, -1), key="n_up")
-        b3.button("↓", on_click=nudge, args=(0, 1), key="n_down")
-        b4.button("→", on_click=nudge, args=(1, 0), key="n_right")
 
     if not ok:
         st.warning("Text runs off the page at this size. Pinch the blue box smaller.")
@@ -526,6 +521,7 @@ if f:
                     )
 
                     with st.expander("Upgrade to Premium – ₹69/month", expanded=True):
+                        render_premium_benefits()
                         paywall(db, email)
 
                 else:
