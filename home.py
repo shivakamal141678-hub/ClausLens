@@ -5,7 +5,8 @@ import streamlit as st
 st.set_page_config(
     page_title="ClausLens",
     page_icon="✳",
-    layout="wide"
+    layout="wide",
+    initial_sidebar_state="expanded"
 )
 
 # DESIGN
