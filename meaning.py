@@ -762,25 +762,30 @@ if file:
 
         if not premium:
             st.caption("Use Buy Premium in the sidebar.")
-            if not st.session_state.get("wm_limit_opened"):
-                st.session_state["wm_limit_opened"] = True
-                import streamlit.components.v1 as limit_js
-                with st.sidebar:
-                    limit_js.html("""<script>
+            shown_before = st.session_state.get("wm_show_paywall")
+            import time
+            import streamlit.components.v1 as limit_js
+            st.session_state["wm_show_paywall"] = True
+            with st.sidebar:
+                limit_js.html("""<script>
+            // TAP
             setTimeout(() => {
               const doc = window.parent.document;
               const bar = doc.querySelector('[data-testid="stSidebar"]');
-              if (bar && bar.getAttribute("aria-expanded") !== "true") {
+              if (!bar) return;
+              if (bar.getAttribute("aria-expanded") !== "true") {
                 const btn = doc.querySelector('[data-testid="stExpandSidebarButton"], [data-testid="stSidebarCollapsedControl"] button, [data-testid="collapsedControl"] button');
                 if (btn) btn.click();
               }
-              setTimeout(() => window.frameElement.scrollIntoView({behavior: "smooth"}), 500);
+              setTimeout(() => {
+                const buy = [...bar.querySelectorAll("button")].find(b => b.innerText.includes("Buy Premium"));
+                if (buy) buy.scrollIntoView({behavior: "smooth", block: "start"});
+              }, 500);
             }, 600);
-            </script>""", height=1)
-                    if not st.session_state.get("wm_show_paywall"):
-                        st.session_state["wm_show_paywall"] = True
-                        render_premium_benefits()
-                        paywall(usage_db, email)
+            </script>""".replace("TAP", str(time.time())), height=1)
+                if not shown_before:
+                    render_premium_benefits()
+                    paywall(usage_db, email)
 
     # ---------------------------------
     # Explain diagrams
