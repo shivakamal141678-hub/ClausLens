@@ -305,7 +305,7 @@ def release_credit(detection_id):
 # ADMIN PANEL
 # ==================================================
 
-if DB_USER == st.secrets.get("ADMIN_EMAIL", "").lower():
+if DB_USER and DB_USER.lower() == st.secrets.get("ADMIN_EMAIL", "").strip().lower():
     with st.sidebar.expander("Admin"):
         admin_panel(db, today_ist(), add_months)
 
