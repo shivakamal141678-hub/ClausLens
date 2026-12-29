@@ -8,3 +8,4 @@ pypdf
 Authlib>=1.3.2
 opencv-python-headless
 supabase
+postgrest
