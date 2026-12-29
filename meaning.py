@@ -1,5 +1,7 @@
-
+from comp import declare
+import base64
 import hashlib
+from billing import paywall
 import io
 import threading
 import unicodedata
@@ -7,11 +9,11 @@ from collections import OrderedDict
 from zoneinfo import ZoneInfo
 
 import streamlit as st
+import streamlit.components.v1 as components
 from google import genai
 from google.genai import types
 from pypdf import PdfReader, PdfWriter
 
-from billing import paywall
 from subscription import (
     get_db,
     get_email,
@@ -21,6 +23,8 @@ from subscription import (
     finish_usage,
     remaining_usage,
 )
+
+picker = declare("picker", path="picker")
 
 
 # ---------------------------------
@@ -35,20 +39,15 @@ CACHE_SIZE = {
 
 IST = ZoneInfo("Asia/Kolkata")
 
-LANGUAGES = {
-    "English": "English",
-    "Hindi": "Hindi",
-    "Telugu": "Telugu",
-}
-
 
 # ---------------------------------
 # Shared explanation cache
+# Usage is stored in Supabase.
+# Cache remains in memory.
 # ---------------------------------
 class Store:
     def __init__(self):
         self.lock = threading.Lock()
-
         self.cache = {
             "word": OrderedDict(),
             "diagram": OrderedDict(),
@@ -95,7 +94,96 @@ class LoginNeeded(Exception):
 
 
 # ---------------------------------
-# Text cleanup and cache keys
+# Cache first, then Supabase usage
+# ---------------------------------
+def cached_or_generate(kind, key, call):
+
+    store = get_store()
+
+    # Cached explanations are always free.
+    value = store.get(kind, key)
+
+    if value is not None:
+        return value
+
+    email = get_email()
+
+    if not email:
+        raise LoginNeeded(
+            "Please log in with Google to get new explanations."
+        )
+
+    with store.key_lock(key):
+
+        # Check again in case another request generated it.
+        value = store.get(kind, key)
+
+        if value is not None:
+            return value
+
+        db = get_db()
+        premium = is_premium(db, email)
+
+        reservation = reserve_usage(
+            db,
+            email,
+            kind,
+            premium,
+        )
+
+        if not reservation["allowed"]:
+            limit = get_limit(kind, premium)
+
+            name = (
+                "word explanations"
+                if kind == "word"
+                else "diagram explanations"
+            )
+
+            raise LimitReached(
+                f"You've used all {limit} new {name} for today. "
+                "Saved explanations are still available. "
+                "Your limit resets at midnight IST."
+            )
+
+        reservation_id = reservation["id"]
+
+        # Call Gemini. Failed calls do not consume credits.
+        try:
+            text = call()
+
+            if not text or not text.strip():
+                raise ValueError(
+                    "Gemini returned an empty answer."
+                )
+
+            result = text.strip()
+
+        except Exception:
+            finish_usage(
+                db,
+                email,
+                reservation_id,
+                False,
+            )
+            raise
+
+        # Save the successful result in cache.
+        store.set(kind, key, result)
+
+        # Only successful new explanations consume usage.
+        finish_usage(
+            db,
+            email,
+            reservation_id,
+            True,
+        )
+
+        return result
+
+
+# ---------------------------------
+# Cache keys
 # ---------------------------------
 def tidy(text):
     return " ".join(
@@ -139,6 +227,9 @@ def short_context(word, sentence, limit=600):
     return sentence[start:start + limit]
 
 
+# ---------------------------------
+# AI: Explain selected words
+# ---------------------------------
 def word_key(word, sentence, lang):
     context = short_context(word, sentence)
 
@@ -150,104 +241,6 @@ def word_key(word, sentence, lang):
     )
 
 
-def diagram_key(file_id, page, question, lang):
-    return make_key(
-        MODEL,
-        file_id,
-        page,
-        tidy(question).casefold(),
-        lang,
-    )
-
-
-# ---------------------------------
-# Usage reservation and generation
-# ---------------------------------
-def cached_or_generate(kind, key, call):
-
-    store = get_store()
-
-    # Cached explanations are always free.
-    value = store.get(kind, key)
-
-    if value is not None:
-        return value
-
-    email = get_email()
-
-    if not email:
-        raise LoginNeeded(
-            "Please log in with Google to get new explanations."
-        )
-
-    with store.key_lock(key):
-
-        value = store.get(kind, key)
-
-        if value is not None:
-            return value
-
-        db = get_db()
-        premium = is_premium(db, email)
-
-        reservation = reserve_usage(
-            db,
-            email,
-            kind,
-            premium,
-        )
-
-        if not reservation["allowed"]:
-            limit = get_limit(kind, premium)
-
-            name = (
-                "word explanations"
-                if kind == "word"
-                else "diagram explanations"
-            )
-
-            raise LimitReached(
-                f"You've used all {limit} new {name} for today. "
-                "Saved explanations are still available. "
-                "Your limit resets at midnight IST."
-            )
-
-        reservation_id = reservation["id"]
-
-        try:
-            text = call()
-
-            if not text or not text.strip():
-                raise ValueError(
-                    "Gemini returned an empty answer."
-                )
-
-            result = text.strip()
-
-        except Exception:
-            finish_usage(
-                db,
-                email,
-                reservation_id,
-                False,
-            )
-            raise
-
-        store.set(kind, key, result)
-
-        finish_usage(
-            db,
-            email,
-            reservation_id,
-            True,
-        )
-
-        return result
-
-
-# ---------------------------------
-# AI: Explain selected words
-# ---------------------------------
 def explain(word, sentence, lang):
     context = short_context(word, sentence)
 
@@ -280,8 +273,18 @@ def explain(word, sentence, lang):
 
 
 # ---------------------------------
-# AI: Explain PDF diagrams
+# AI: Explain diagrams on a PDF page
 # ---------------------------------
+def diagram_key(file_id, page, question, lang):
+    return make_key(
+        MODEL,
+        file_id,
+        page,
+        tidy(question).casefold(),
+        lang,
+    )
+
+
 def explain_diagram(
     pdf_bytes,
     file_id,
@@ -289,26 +292,30 @@ def explain_diagram(
     question,
     lang,
 ):
+
     def call():
-        reader = PdfReader(io.BytesIO(pdf_bytes))
-
-        if page < 1 or page > len(reader.pages):
-            raise ValueError("Invalid PDF page number.")
-
         writer = PdfWriter()
-        writer.add_page(reader.pages[page - 1])
+
+        writer.add_page(
+            PdfReader(
+                io.BytesIO(pdf_bytes)
+            ).pages[page - 1]
+        )
 
         one = io.BytesIO()
         writer.write(one)
 
         prompt = (
-            "Explain only the important visual content on this page. "
+            "Explain only the important diagrams, charts, images, "
+            "or other visual content on this page. "
             "Ignore unrelated text. "
-            "If no visual exists, say so briefly. "
+            "If no visual content exists, say so briefly. "
         )
 
         if tidy(question):
-            prompt += f"Question: {tidy(question)[:200]}. "
+            prompt += (
+                f"Question about the visual: {tidy(question)[:200]}. "
+            )
 
         prompt += (
             f"Use simple {lang}. "
@@ -350,333 +357,389 @@ def explain_diagram(
 
 
 # ---------------------------------
-# PDF helpers
+# Main application layout
 # ---------------------------------
-def extract_pdf_text(pdf_bytes):
+st.markdown("""
+<style>
+.block-container {
+    max-width: 100% !important;
+    padding: 2rem 4px 0 !important;
+}
+header[data-testid="stHeader"] {
+    height: 2rem;
+}
+.block-container [data-testid="stVerticalBlock"] {
+    gap: 0.25rem;
+}
+</style>
+""", unsafe_allow_html=True)
+
+
+# ---------------------------------
+# ClausLens animated brand
+# ---------------------------------
+components.html("""
+<!DOCTYPE html>
+<html>
+<head>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+* {
+    box-sizing: border-box;
+}
+
+html, body {
+    margin: 0;
+    padding: 0;
+    background: transparent;
+    font-family: Arial, sans-serif;
+}
+
+.brand {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    height: 78px;
+    padding: 5px;
+}
+
+.book {
+    width: 58px;
+    height: 54px;
+    position: relative;
+    flex-shrink: 0;
+    perspective: 500px;
+    animation: float 3.5s ease-in-out infinite;
+}
+
+.cover {
+    position: absolute;
+    width: 48px;
+    height: 36px;
+    left: 5px;
+    top: 9px;
+    background: linear-gradient(145deg, #3b7654, #173626);
+    border-radius: 5px 7px 7px 5px;
+    box-shadow: 0 5px 14px #17362630;
+}
+
+.left {
+    position: absolute;
+    left: 9px;
+    top: 12px;
+    width: 21px;
+    height: 30px;
+    background: #f5f0df;
+    border-radius: 3px 0 0 3px;
+    z-index: 2;
+}
+
+.right {
+    position: absolute;
+    left: 30px;
+    top: 12px;
+    width: 21px;
+    height: 30px;
+    background: #fffdf5;
+    border-radius: 0 3px 3px 0;
+    z-index: 2;
+}
+
+.left::after,
+.right::after {
+    content: "";
+    position: absolute;
+    left: 5px;
+    top: 8px;
+    width: 11px;
+    height: 1px;
+    background: #b8b09c;
+    box-shadow:
+        0 5px 0 #b8b09c,
+        0 10px 0 #b8b09c;
+}
+
+.flip {
+    position: absolute;
+    left: 30px;
+    top: 12px;
+    width: 21px;
+    height: 30px;
+    background: #eee6d1;
+    border-radius: 0 3px 3px 0;
+    transform-origin: left center;
+    backface-visibility: hidden;
+    z-index: 4;
+    animation: turnPage 2.8s ease-in-out infinite;
+}
+
+@keyframes turnPage {
+    0%, 10% {
+        transform: rotateY(0deg);
+    }
+    45%, 60% {
+        transform: rotateY(-175deg);
+    }
+    90%, 100% {
+        transform: rotateY(0deg);
+    }
+}
+
+@keyframes float {
+    0%, 100% {
+        transform: translateY(0);
+    }
+    50% {
+        transform: translateY(-3px);
+    }
+}
+
+.name {
+    color: #244b36;
+    font-size: 27px;
+    font-weight: 800;
+    letter-spacing: -1px;
+    line-height: 1.15;
+}
+
+.tagline {
+    color: #77796e;
+    font-size: 10px;
+    letter-spacing: 1.4px;
+    margin-top: 6px;
+    font-weight: 600;
+}
+
+@media (prefers-color-scheme: dark) {
+    .name {
+        color: #e5eddf;
+    }
+    .tagline {
+        color: #a9b4a7;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .book, .flip {
+        animation: none;
+    }
+}
+
+.brand {
+    zoom: 0.55;
+}
+
+.tagline {
+    display: none;
+}
+</style>
+</head>
+
+<body>
+<div class="brand">
+    <div class="book">
+        <div class="cover"></div>
+        <div class="left"></div>
+        <div class="right"></div>
+        <div class="flip"></div>
+    </div>
+
+    <div class="brand-text">
+        <div class="name">ClausLens</div>
+        <div class="tagline">READ. UNDERSTAND. LEARN.</div>
+    </div>
+</div>
+</body>
+</html>
+""", height=44, scrolling=False)
+
+
+# ---------------------------------
+# Sidebar settings
+# ---------------------------------
+file = st.sidebar.file_uploader(
+    "Upload or replace a book",
+    type="pdf",
+)
+
+lang = st.sidebar.radio(
+    "Meaning in",
+    ["English", "Telugu", "Hindi"],
+)
+
+usage_box = st.sidebar.empty()
+
+
+# ---------------------------------
+# PDF reader
+# ---------------------------------
+if file:
+
+    pdf_bytes = file.getvalue()
+    file_id = hashlib.sha256(pdf_bytes).hexdigest()
+
     reader = PdfReader(io.BytesIO(pdf_bytes))
+    total_pages = len(reader.pages)
 
-    pages = []
+    if st.session_state.get("wh_file") != file_id:
+        st.session_state.wh_file = file_id
+        st.session_state.wh_page = 1
+        st.session_state.wh_word = ""
+        st.session_state.wh_sentence = ""
+        st.session_state.wh_last_event = None
+        st.session_state.wh_failed = None
 
-    for page in reader.pages:
-        pages.append(page.extract_text() or "")
+    event = st.session_state.get("picker")
 
-    return pages
+    if isinstance(event, dict):
 
+        event_id = event.get("event_id")
 
-def find_words(text):
-    words = []
+        if (
+            event_id
+            and event_id != st.session_state.wh_last_event
+        ):
 
-    for item in text.split():
-        word = item.strip(".,;:!?\"'“”‘’()[]{}")
+            st.session_state.wh_last_event = event_id
 
-        if word and word not in words:
-            words.append(word)
+            if event.get("action") == "page":
 
-    return words
+                new_page = event.get("page", 1)
 
+                if isinstance(new_page, int):
+                    st.session_state.wh_page = min(
+                        max(1, new_page),
+                        total_pages,
+                    )
 
-# ---------------------------------
-# Page interface
-# ---------------------------------
-st.title("Word Meaning")
+            elif event.get("action") == "word":
 
-st.caption(
-    "Understand difficult words, sentences and diagrams "
-    "inside your PDF documents."
-)
+                st.session_state.wh_word = event.get(
+                    "word", ""
+                )
 
-email = get_email()
+                st.session_state.wh_sentence = event.get(
+                    "sentence", ""
+                )
 
-# Language selection
-language_name = st.selectbox(
-    "Explanation language",
-    list(LANGUAGES.keys()),
-    key="meaning_language",
-)
+                st.session_state.wh_failed = None
 
-language = LANGUAGES[language_name]
-
-# ---------------------------------
-# Account and usage information
-# ---------------------------------
-db = None
-premium = False
-
-if email:
-    try:
-        db = get_db()
-        premium = is_premium(db, email)
-
-        word_left = remaining_usage(
-            db, email, "word", premium
-        )
-
-        diagram_left = remaining_usage(
-            db, email, "diagram", premium
-        )
-
-        col1, col2 = st.columns(2)
-
-        with col1:
-            st.metric(
-                "Word explanations left",
-                word_left,
-            )
-
-        with col2:
-            st.metric(
-                "Diagram explanations left",
-                diagram_left,
-            )
-
-        if premium:
-            st.caption("Premium account")
-
-        with st.sidebar:
-            st.subheader("Your plan")
-
-            if premium:
-                st.success("Premium active")
-            else:
-                st.info("Free plan")
-                paywall(db, email)
-
-    except Exception as exc:
-        st.warning(
-            "Could not load account usage right now. "
-            "You can still view the page."
-        )
-        st.caption(str(exc))
-
-else:
-    st.info(
-        "Log in with Google to generate new explanations. "
-        "Cached explanations are available without a new credit."
+    page = min(
+        max(1, st.session_state.get("wh_page", 1)),
+        total_pages,
     )
 
+    st.session_state.wh_page = page
 
-st.divider()
+    word = st.session_state.get("wh_word", "")
+    sentence = st.session_state.get("wh_sentence", "")
+    meaning = ""
 
-# ---------------------------------
-# PDF upload
-# ---------------------------------
-st.subheader("1. Upload a PDF")
+    word_limit_hit = False
+    meaning = ""
 
-uploaded_file = st.file_uploader(
-    "Choose a PDF document",
-    type=["pdf"],
-    key="meaning_pdf",
-)
+    if word:
+        key = word_key(word, sentence, lang)
+        failed = st.session_state.get("wh_failed")
 
-pdf_bytes = None
-pdf_pages = []
-file_id = None
-
-if uploaded_file is not None:
-
-    pdf_bytes = uploaded_file.getvalue()
-
-    file_id = hashlib.sha256(
-        pdf_bytes
-    ).hexdigest()
-
-    try:
-        pdf_pages = extract_pdf_text(pdf_bytes)
-
-        st.success(
-            f"PDF loaded successfully — {len(pdf_pages)} pages."
-        )
-
-    except Exception as exc:
-        st.error(f"Could not read this PDF: {exc}")
-
-
-if pdf_bytes is not None and pdf_pages:
-
-    page_number = st.number_input(
-        "Select PDF page",
-        min_value=1,
-        max_value=len(pdf_pages),
-        value=1,
-        step=1,
-        key="meaning_page",
-    )
-
-    page_text = pdf_pages[page_number - 1]
-
-    # ---------------------------------
-    # Word explanation
-    # ---------------------------------
-    st.divider()
-    st.subheader("2. Understand a word")
-
-    if page_text.strip():
-
-        with st.expander("View extracted PDF text"):
-            st.text(page_text[:12000])
-
-        words = find_words(page_text)
-
-        if words:
-            selected_word = st.selectbox(
-                "Choose a word from this page",
-                words,
-                key="meaning_selected_word",
+        if failed and failed[0] == key:
+            meaning = (
+                get_store().get("word", key)
+                or failed[1]
             )
+
         else:
-            selected_word = ""
-
-        manual_word = st.text_input(
-            "Or enter a word manually",
-            key="meaning_manual_word",
-        )
-
-        word = tidy(manual_word) or selected_word
-
-        sentence = st.text_area(
-            "Sentence or context",
-            value=page_text[:2000],
-            height=130,
-            key="meaning_context",
-        )
-
-        if st.button(
-            "Explain word",
-            type="primary",
-            use_container_width=True,
-            disabled=not word,
-        ):
-
             try:
-                with st.spinner("Understanding the word..."):
-                    result = explain(
-                        word,
-                        sentence,
-                        language,
-                    )
-
-                st.session_state["meaning_last_word"] = word
-                st.session_state["meaning_last_result"] = result
-
-            except LoginNeeded as exc:
-                st.warning(str(exc))
-
-            except LimitReached as exc:
-                st.warning(str(exc))
-
-            except Exception as exc:
-                st.error(
-                    "Could not generate the explanation. "
-                    "Please try again."
+                meaning = explain(
+                    word,
+                    sentence,
+                    lang,
                 )
-                st.caption(str(exc))
 
-    else:
+            except LimitReached as e:
+                meaning = str(e)
+                word_limit_hit = True
+
+            except LoginNeeded as e:
+                meaning = str(e)
+
+            except Exception as e:
+                meaning = f"Error: {e}"
+                st.session_state.wh_failed = (
+                    key,
+                    meaning,
+                )
+
+    pdf = base64.b64encode(pdf_bytes).decode("ascii")
+
+    picker(
+        pdf=pdf,
+        page=page,
+        total_pages=total_pages,
+        word=word,
+        meaning=meaning,
+        key="picker",
+    )
+
+    # Word meaning upgrade option
+    if word_limit_hit:
         st.warning(
-            "No selectable text was found on this PDF page. "
-            "You can still use diagram explanation below."
+            "You've reached your daily word explanation limit."
         )
 
-        word = st.text_input(
-            "Enter a word manually",
-            key="meaning_manual_word_empty",
+        with st.expander("Upgrade to Premium – ₹69/month"):
+            paywall(get_db(), get_email())
+
+    # ---------------------------------
+    # Explain diagrams
+    # ---------------------------------
+    if st.sidebar.toggle("Explain diagrams"):
+
+        question = st.sidebar.text_input(
+            "Ask about this page (optional)",
+            max_chars=300,
         )
 
-        sentence = st.text_area(
-            "Enter its sentence or context",
-            key="meaning_manual_context",
+        result = get_store().get(
+            "diagram",
+            diagram_key(
+                file_id,
+                page,
+                question,
+                lang,
+            ),
         )
 
-        if st.button(
-            "Explain word",
-            type="primary",
-            disabled=not word,
-            use_container_width=True,
+        if (
+            result is None
+            and st.sidebar.button("Explain this page")
         ):
+
             try:
-                with st.spinner("Understanding the word..."):
-                    result = explain(
-                        word,
-                        sentence,
-                        language,
-                    )
+                with st.sidebar:
+                    with st.spinner("Reading the page..."):
 
-                st.session_state["meaning_last_word"] = word
-                st.session_state["meaning_last_result"] = result
+                        result = explain_diagram(
+                            pdf_bytes,
+                            file_id,
+                            page,
+                            question,
+                            lang,
+                        )
 
-            except (LoginNeeded, LimitReached) as exc:
-                st.warning(str(exc))
+            except LimitReached as e:
+                st.sidebar.warning(str(e))
 
-            except Exception as exc:
-                st.error(f"Explanation failed: {exc}")
+                with st.sidebar.expander(
+                    "Upgrade to Premium – ₹69/month"
+                ):
+                    paywall(get_db(), get_email())
 
-    if st.session_state.get("meaning_last_result"):
-        st.markdown("### Meaning")
-        st.write(st.session_state["meaning_last_result"])
+            except LoginNeeded as e:
+                st.sidebar.warning(str(e))
 
-    # ---------------------------------
-    # Diagram explanation
-    # ---------------------------------
-    st.divider()
-    st.subheader("3. Understand a diagram")
+            except Exception as e:
+                st.sidebar.error(f"Error: {e}")
 
-    st.caption(
-        "Ask Gemini to explain a chart, diagram, table or "
-        "other important visual content on the selected page."
-    )
-
-    diagram_question = st.text_input(
-        "What would you like to understand? (Optional)",
-        placeholder="Example: Explain this flowchart",
-        key="meaning_diagram_question",
-    )
-
-    if st.button(
-        "Explain diagram",
-        use_container_width=True,
-    ):
-
-        try:
-            with st.spinner("Analysing the PDF page..."):
-                result = explain_diagram(
-                    pdf_bytes,
-                    file_id,
-                    int(page_number),
-                    diagram_question,
-                    language,
-                )
-
-            st.session_state["meaning_last_diagram"] = result
-
-        except LoginNeeded as exc:
-            st.warning(str(exc))
-
-        except LimitReached as exc:
-            st.warning(str(exc))
-
-        except Exception as exc:
-            st.error(
-                "Could not explain this diagram. "
-                "Please try again."
-            )
-            st.caption(str(exc))
-
-    if st.session_state.get("meaning_last_diagram"):
-        st.markdown("### Diagram explanation")
-        st.markdown(
-            st.session_state["meaning_last_diagram"]
-        )
-
-elif uploaded_file is None:
-    st.info(
-        "Upload a PDF to get started. "
-        "You can select words from its text or ask questions "
-        "about diagrams on individual pages."
-    )
-
-st.divider()
-
-st.caption(
-    "Cached explanations do not consume daily credits. "
-    "New explanations use your daily allowance."
-)
+        if result:
+            st.sidebar.write(result)
