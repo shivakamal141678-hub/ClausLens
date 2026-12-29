@@ -432,95 +432,92 @@ if f:
     if not ok:
         st.warning("Text runs off the page at this size. Pinch the blue box smaller.")
 
+   
     can_enter = bool(rects and new and ok)
+
     with action_bar:
         c1, c2, c3 = st.columns([1, 1, 3])
-        enter_clicked = c1.button("✓ Enter", type="primary", disabled=not can_enter,
-                                  key="enter_btn")
-        undo_clicked = c2.button("↶ Undo", disabled=not st.session_state.history,
-                                 key="undo_btn")
 
-
-
-if enter_clicked and can_enter:
-    reservation = reserve_usage(
-        db, email, "pdf_edit", premium
-    )
-
-    if not reservation["allowed"]:
-        st.error(
-            "You've reached your daily limit of 10 PDF edits. "
-            "Upgrade to Premium for unlimited editing."
+        enter_clicked = c1.button(
+            "✓ Enter",
+            type="primary",
+            disabled=not can_enter,
+            key="enter_btn"
         )
-    else:
-        try:
-            st.session_state.history.append(st.session_state.pdf)
 
-            st.session_state.log.append(
-                f"{find[:30]}  →  {new.splitlines()[0][:30]}"
+        undo_clicked = c2.button(
+            "↶ Undo",
+            disabled=not st.session_state.history,
+            key="undo_btn"
+        )
+
+    # Apply PDF edit
+    if enter_clicked and can_enter:
+        reservation = reserve_usage(db, email, "pdf_edit", premium)
+
+        if not reservation["allowed"]:
+            st.error(
+                "You've reached your daily limit of 10 PDF edits. "
+                "Upgrade to Premium for unlimited editing."
             )
+        else:
+            try:
+                st.session_state.history.append(st.session_state.pdf)
+                st.session_state.log.append(
+                    f"{find[:30]}  →  {new.splitlines()[0][:30]}"
+                )
 
-            st.session_state.pdf = pdoc.tobytes(
-                garbage=3, deflate=True
-            )
+                st.session_state.pdf = pdoc.tobytes(
+                    garbage=3, deflate=True
+                )
 
-            finish_usage(
-                db, email, reservation["id"], True
-            )
+                finish_usage(db, email, reservation["id"], True)
 
-            st.session_state.n += 1
-            st.session_state.key = None
-            st.session_state.flash = "Edit applied. You can make the next one."
-            st.rerun()
+                st.session_state.n += 1
+                st.session_state.key = None
+                st.session_state.flash = "Edit applied. You can make the next one."
+                st.rerun()
 
-        except Exception:
-            finish_usage(
-                db, email, reservation["id"], False
-            )
-            raise
+            except Exception:
+                finish_usage(db, email, reservation["id"], False)
+                raise
 
+    # Undo
+    if undo_clicked and st.session_state.history:
+        st.session_state.pdf = st.session_state.history.pop()
 
-# Undo
-if undo_clicked and st.session_state.history:
-    st.session_state.pdf = st.session_state.history.pop()
+        if st.session_state.log:
+            st.session_state.log.pop()
 
+        st.session_state.n += 1
+        st.session_state.key = None
+        st.rerun()
+
+    # Applied edits
     if st.session_state.log:
-        st.session_state.log.pop()
+        st.subheader(f"Applied edits ({len(st.session_state.log)})")
+        for i, c in enumerate(st.session_state.log, 1):
+            st.write(f"{i}. {c}")
 
-    st.session_state.n += 1
-    st.session_state.key = None
-    st.rerun()
+    # Final PDF preview
+    with st.expander("Final PDF preview (this is what you will print)"):
+        final = pymupdf.open(
+            stream=st.session_state.pdf,
+            filetype="pdf"
+        )
+        st.image(final[pno].get_pixmap(dpi=100).tobytes("png"))
 
+    # Pending edit warning
+    if can_enter:
+        st.info(
+            "You have a typed edit that is not applied yet. "
+            "Press ✓ Enter first, or it won't be in the download."
+        )
 
-# Applied edits
-if st.session_state.log:
-    st.subheader(f"Applied edits ({len(st.session_state.log)})")
-
-    for i, c in enumerate(st.session_state.log, 1):
-        st.write(f"{i}. {c}")
-
-
-# Final PDF preview
-with st.expander("Final PDF preview (this is what you will print)"):
-    final = pymupdf.open(
-        stream=st.session_state.pdf,
-        filetype="pdf"
+    # Download
+    st.download_button(
+        "Save PDF to print",
+        st.session_state.pdf,
+        f"{Path(f.name).stem}_edited.pdf",
+        mime="application/pdf"
     )
-    st.image(final[pno].get_pixmap(dpi=100).tobytes("png"))
-
-
-# Pending edit warning
-if can_enter:
-    st.info(
-        "You have a typed edit that is not applied yet. "
-        "Press ✓ Enter first, or it won't be in the download."
-    )
-
-
-# Download edited PDF
-st.download_button(
-    "Save PDF to print",
-    st.session_state.pdf,
-    f"{Path(f.name).stem}_edited.pdf",
-    mime="application/pdf"
-)
