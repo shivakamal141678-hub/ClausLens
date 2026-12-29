@@ -566,6 +566,31 @@ file = st.sidebar.file_uploader(
     type="pdf",
 )
 
+# auto_sidebar: open with no PDF, close after upload
+import streamlit.components.v1 as sidebar_js
+
+pdf_id = f"{file.name}-{file.size}" if file else "none"
+with st.sidebar:
+    sidebar_js.html("""<script>
+// PDF_ID
+const wantOpen = WANT_OPEN;
+let tries = 0;
+const timer = setInterval(() => {
+  const doc = window.parent.document;
+  const bar = doc.querySelector('[data-testid="stSidebar"]');
+  if (++tries > 20) clearInterval(timer);
+  if (!bar) return;
+  if ((bar.getAttribute("aria-expanded") === "true") === wantOpen) {
+    clearInterval(timer);
+    return;
+  }
+  const btn = doc.querySelector(wantOpen
+    ? '[data-testid="stExpandSidebarButton"], [data-testid="stSidebarCollapsedControl"] button, [data-testid="collapsedControl"] button'
+    : '[data-testid="stSidebarCollapseButton"] button');
+  if (btn) btn.click();
+}, 300);
+</script>""".replace("PDF_ID", str(hash(pdf_id))).replace("WANT_OPEN", "false" if file else "true"), height=0)
+
 lang = st.sidebar.radio(
     "Meaning in",
     ["English", "Telugu", "Hindi"],
