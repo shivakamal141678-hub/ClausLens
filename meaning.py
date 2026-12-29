@@ -184,13 +184,13 @@ def explain(word, sentence, lang):
         client = genai.Client()
         reply = client.models.generate_content(
             model=MODEL,
-           contents=(
-    f"Meaning of '{tidy(word)}' in context: '{context}'. "
-    f"Explain simply in {lang}, max 2 short lines. "
-    "If a formula, explain its function and symbols."
+   contents=(
+    f"Explain '{tidy(word)}' in this context: '{context}'. "
+    f"Use simple {lang}. Give only its direct contextual meaning in 1-2 lines. "
+    "For amounts, dates and symbols, explain their meaning in context, not their notation."
 ),
 config=types.GenerateContentConfig(
-    max_output_tokens=100,
+    max_output_tokens=60,
     temperature=0.2,
 ),
         )
