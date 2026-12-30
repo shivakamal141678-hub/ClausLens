@@ -503,6 +503,17 @@ if f:
                 )
 
                 if not reservation["allowed"]:
+                    # scroll_to_limit
+                    import time
+                    import streamlit.components.v1 as scroll_js
+                    scroll_js.html(f"""<script>
+                    // {time.time()}
+                    setTimeout(() => {{
+                      const spot = window.frameElement;
+                      spot.style.scrollMarginTop = '70px';
+                      spot.scrollIntoView({{behavior: 'smooth', block: 'start'}});
+                    }}, 600);
+                    </script>""", height=1)
                     st.error(
                         "You've reached your daily limit of 10 PDF edits. "
                         "Upgrade to Premium for unlimited editing."
