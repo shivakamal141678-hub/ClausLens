@@ -459,7 +459,7 @@ if f:
     can_enter = bool(rects and new and ok)
     all_pages = False
     if rects and new and not whole:
-        all_pages = action_bar.checkbox(f"Change all {sum(len(all_hits(pg, find)) for pg in doc)} matches in this PDF")
+        all_pages = st.checkbox(f"Change all {sum(len(all_hits(pg, find)) for pg in doc)} matches in this PDF")
         if all_pages:
             found = [len(all_hits(pg, find)) for pg in doc]
             st.info(f"{sum(found)} matches on {sum(1 for n in found if n)} pages will change.")
