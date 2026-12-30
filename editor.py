@@ -239,7 +239,6 @@ def nudge(a, b):
     st.session_state.dy += b
 
 
-st.title("PDF Editor")
 fonts = load_fonts()
 if not fonts:
     st.warning("No fonts found in the fonts/ folder. Using Helvetica only.")
