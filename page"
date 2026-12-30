@@ -1,0 +1,83 @@
+[1mdiff --git a/meaning.py b/meaning.py[m
+[1mindex db99aab..fba084b 100644[m
+[1m--- a/meaning.py[m
+[1m+++ b/meaning.py[m
+[36m@@ -1,6 +1,7 @@[m
+ from comp import declare[m
+ import base64[m
+ import hashlib[m
+[32m+[m[32mfrom plan_ui import render_plan_card, render_premium_benefits[m
+ from billing import paywall[m
+ import io[m
+ import threading[m
+[36m@@ -569,6 +570,47 @@[m [mlang = st.sidebar.radio([m
+ [m
+ usage_box = st.sidebar.empty()[m
+ [m
+[32m+[m[32memail = get_email()[m
+[32m+[m[32mif email:[m
+[32m+[m[32m    usage_db = get_db()[m
+[32m+[m[32m    premium = is_premium(usage_db, email)[m
+[32m+[m[32m    word_left = remaining_usage(usage_db, email, "word", premium)[m
+[32m+[m[32m    diagram_left = remaining_usage(usage_db, email, "diagram", premium)[m
+[32m+[m[32m    word_limit = get_limit("word", premium)[m
+[32m+[m[32m    diagram_limit = get_limit("diagram", premium)[m
+[32m+[m
+[32m+[m[32m    with usage_box.container():[m
+[32m+[m[32m        render_plan_card([m
+[32m+[m[32m            "Word Meaning",[m
+[32m+[m[32m            premium,[m
+[32m+[m[32m            [[m
+[32m+[m[32m                f"{word_left}/{word_limit} word explanations remaining today.",[m
+[32m+[m[32m                f"{diagram_left}/{diagram_limit} diagram explanations remaining today.",[m
+[32m+[m[32m                "Saved explanations do not use daily credits.",[m
+[32m+[m[32m            ],[m
+[32m+[m[32m        )[m
+[32m+[m
+[32m+[m[32m    if not premium:[m
+[32m+[m[32m        if st.sidebar.button([m
+[32m+[m[32m            "Buy Premium – ₹69/month",[m
+[32m+[m[32m            type="primary",[m
+[32m+[m[32m            width="stretch",[m
+[32m+[m[32m            key="wm_buy_premium",[m
+[32m+[m[32m        ):[m
+[32m+[m[32m            st.session_state.wm_show_paywall = True[m
+[32m+[m
+[32m+[m[32m        if st.session_state.get("wm_show_paywall"):[m
+[32m+[m[32m            with st.sidebar:[m
+[32m+[m[32m                render_premium_benefits()[m
+[32m+[m[32m                paywall(usage_db, email)[m
+[32m+[m[32melse:[m
+[32m+[m[32m    with usage_box.container():[m
+[32m+[m[32m        render_plan_card([m
+[32m+[m[32m            "Word Meaning",[m
+[32m+[m[32m            False,[m
+[32m+[m[32m            ["Log in with Google to generate new explanations."],[m
+[32m+[m[32m        )[m
+[32m+[m
+ [m
+ # ---------------------------------[m
+ # PDF reader[m
+[36m@@ -687,8 +729,8 @@[m [mif file:[m
+             "You've reached your daily word explanation limit."[m
+         )[m
+ [m
+[31m-        with st.expander("Upgrade to Premium – ₹69/month"):[m
+[31m-            paywall(get_db(), get_email())[m
+[32m+[m[32m        if not premium:[m
+[32m+[m[32m            st.caption("Use Buy Premium in the sidebar.")[m
+ [m
+     # ---------------------------------[m
+     # Explain diagrams[m
+[36m@@ -730,11 +772,6 @@[m [mif file:[m
+             except LimitReached as e:[m
+                 st.sidebar.warning(str(e))[m
+ [m
+[31m-                with st.sidebar.expander([m
+[31m-                    "Upgrade to Premium – ₹69/month"[m
+[31m-                ):[m
+[31m-                    paywall(get_db(), get_email())[m
+[31m-[m
+             except LoginNeeded as e:[m
+                 st.sidebar.warning(str(e))[m
+ [m
