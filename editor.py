@@ -2,6 +2,8 @@ from comp import declare
 import base64
 import hashlib
 from pathlib import Path
+from billing import paywall
+from plan_ui import render_premium_benefits
 
 import pymupdf
 import streamlit as st
@@ -180,8 +182,8 @@ def fit_size(new, start, rect, buf, fontfile):
 
 def replace_one(doc, pno, rect, new, size, fontfile, color, buf, oy, dx=0.0, dy=0.0):
     page = doc[pno]
-    page.add_redact_annot(rect, fill=(1, 1, 1))
-    page.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_NONE)
+    page.add_redact_annot(rect, fill=False)
+    page.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_NONE, graphics=pymupdf.PDF_REDACT_LINE_ART_NONE)
     kw = font_kw(page, buf, fontfile)
     page.insert_text((rect.x0 + dx, oy + dy), new, fontsize=size, color=color, **kw)
     return True
@@ -223,8 +225,8 @@ def replace_lines(doc, pno, rect, specs, delta, dx=0.0, dy=0.0):
     limit = page.rect.x1 - 5
     fits = all(s["x"] + dx + text_width(s["text"], max(4, s["size"] + delta), s["buf"], s["fontfile"]) <= limit
                for s in specs if s["text"].strip())
-    page.add_redact_annot(rect, fill=(1, 1, 1))
-    page.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_NONE)
+    page.add_redact_annot(rect, fill=False)
+    page.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_NONE, graphics=pymupdf.PDF_REDACT_LINE_ART_NONE)
     for i, s in enumerate(specs):
         if not s["text"].strip():
             continue
@@ -239,7 +241,6 @@ def nudge(a, b):
     st.session_state.dy += b
 
 
-st.title("PDF Editor")
 fonts = load_fonts()
 if not fonts:
     st.warning("No fonts found in the fonts/ folder. Using Helvetica only.")
@@ -422,13 +423,7 @@ if f:
         st.session_state.dy += float(click.get("my", 0)) * H
         st.rerun()
 
-    
-    if rects and new:
-        b1, b2, b3, b4 = st.columns(4)
-        b1.button("←", on_click=nudge, args=(-1, 0), key="n_left")
-        b2.button("↑", on_click=nudge, args=(0, -1), key="n_up")
-        b3.button("↓", on_click=nudge, args=(0, 1), key="n_down")
-        b4.button("→", on_click=nudge, args=(1, 0), key="n_right")
+   
 
     if not ok:
         st.warning("Text runs off the page at this size. Pinch the blue box smaller.")
@@ -454,6 +449,8 @@ if f:
     
     if undo_clicked and st.session_state.history:
         st.session_state.pdf = st.session_state.history.pop()
+        if st.session_state.log:
+            st.session_state.log.pop()
         st.session_state.n += 1
         st.session_state.key = None
         st.session_state.fitkey = None
@@ -465,69 +462,81 @@ if f:
         committed_doc = None
 
         try:
-            # Reserve usage before modifying the document.
-            reservation = reserve_usage(
-                db, email, "pdf_edit", premium
+            # Start from the latest saved PDF.
+            committed_doc = pymupdf.open(
+                stream=st.session_state.pdf,
+                filetype="pdf"
             )
 
-            if not reservation["allowed"]:
-                st.error(
-                    "You've reached your daily limit of 10 PDF edits. "
-                    "Upgrade to Premium for unlimited editing."
+            # Apply the requested edit.
+            if whole:
+                edit_ok = replace_lines(
+                    committed_doc,
+                    pno,
+                    rects[pick],
+                    specs,
+                    st.session_state.size - info["size"],
+                    dx,
+                    dy
                 )
+            else:
+                edit_ok = replace_one(
+                    committed_doc,
+                    pno,
+                    rects[pick],
+                    new,
+                    st.session_state.size,
+                    fontfile,
+                    color,
+                    buf,
+                    info["oy"],
+                    dx,
+                    dy
+                )
+
+            if not edit_ok:
+                st.error("The edit could not be applied. No credit was used.")
 
             else:
-                # Always start from the latest saved PDF.
-                latest_pdf = st.session_state.pdf
-
-                committed_doc = pymupdf.open(
-                    stream=latest_pdf,
-                    filetype="pdf"
+                updated_pdf = committed_doc.tobytes(
+                    garbage=3,
+                    deflate=True
                 )
 
-                # Apply the requested edit.
-                if whole:
-                    edit_ok = replace_lines(
-                        committed_doc,
-                        pno,
-                        rects[pick],
-                        specs,
-                        st.session_state.size - info["size"],
-                        dx,
-                        dy
-                    )
-                else:
-                    edit_ok = replace_one(
-                        committed_doc,
-                        pno,
-                        rects[pick],
-                        new,
-                        st.session_state.size,
-                        fontfile,
-                        color,
-                        buf,
-                        info["oy"],
-                        dx,
-                        dy
+                reservation = reserve_usage(
+                    db, email, "pdf_edit", premium
+                )
+
+                if not reservation["allowed"]:
+                    # scroll_to_limit
+                    import time
+                    import streamlit.components.v1 as scroll_js
+                    scroll_js.html(f"""<script>
+                    // {time.time()}
+                    setTimeout(() => {{
+                      const spot = window.frameElement;
+                      spot.style.scrollMarginTop = '70px';
+                      spot.scrollIntoView({{behavior: 'smooth', block: 'start'}});
+                    }}, 600);
+                    </script>""", height=1)
+                    st.error(
+                        "You've reached your daily limit of 10 PDF edits."
                     )
 
-                if not edit_ok:
-                    finish_usage(
-                        db, email, reservation["id"], False
+                    st.info(
+                        "Upgrade to Premium for ₹69/month "
+                        "and get unlimited PDF editing."
                     )
-                    st.error("Edit could not be applied.")
+
+                    with st.expander("Upgrade to Premium – ₹69/month", expanded=True):
+                        render_premium_benefits()
+                        paywall(db, email)
 
                 else:
-                    # Generate the updated PDF.
-                    updated_pdf = committed_doc.tobytes(
-                        garbage=3,
-                        deflate=True
+                    st.session_state.history.append(
+                        st.session_state.pdf
                     )
 
-                    # Preserve the previous PDF for Undo.
-                    st.session_state.history.append(latest_pdf)
-
-                    # Save the newly edited PDF.
                     st.session_state.pdf = updated_pdf
 
                     st.session_state.log.append(
@@ -540,27 +549,25 @@ if f:
 
                     st.session_state.n += 1
                     st.session_state.key = None
-                    st.session_state.fitkey = None
                     st.session_state.flash = "Edit applied successfully."
 
                     st.rerun()
 
         except Exception:
-            if reservation and reservation.get("id"):
+            if reservation and reservation["id"]:
                 finish_usage(
                     db, email, reservation["id"], False
                 )
             raise
 
         finally:
-            if committed_doc is not None:
+            if committed_doc:
                 committed_doc.close()
 
     if st.session_state.log:
         st.subheader(f"Applied edits ({len(st.session_state.log)})")
         for i, c in enumerate(st.session_state.log, 1):
             st.write(f"{i}. {c}")
-
         out = pymupdf.open(stream=st.session_state.pdf, filetype="pdf")
         for pg in out:
             pg.insert_text((20, pg.rect.height - 12), "Edited with ClausLens",
