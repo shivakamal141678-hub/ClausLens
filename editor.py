@@ -236,33 +236,6 @@ def replace_lines(doc, pno, rect, specs, delta, dx=0.0, dy=0.0):
     return fits
 
 
-def all_hits(page, find):
-    return [r for r in page.search_for(find) if find in page.get_textbox(r)]
-
-
-def replace_all(doc, find, new, fonts, match, choice_file, autofit):
-    count = 0
-    for page in doc:
-        hits = sorted(all_hits(page, find), key=lambda r: (r.y0, r.x0), reverse=True)
-        for i, r in enumerate(hits):
-            info = span_info(page, r)
-            tail, erase, room = line_rest(page, r)
-            text = new + tail
-            fontfile, buf = choice_file, None
-            if match:
-                if fonts:
-                    fontfile = fonts[default_font(info["font"], fonts, info["bold"], info["italic"])]
-                buf = embedded_font(doc, page, info["font"], text)
-            size = fit_size(text, info["size"], room, buf, fontfile) if autofit else info["size"]
-            page.add_redact_annot(erase, fill=False)
-            page.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_NONE,
-                                  graphics=pymupdf.PDF_REDACT_LINE_ART_NONE)
-            kw = font_kw(page, buf, fontfile, f"a{i}")
-            page.insert_text((r.x0, info["oy"]), text, fontsize=size, color=info["color"], **kw)
-            count += 1
-    return count
-
-
 def nudge(a, b):
     st.session_state.dx += a
     st.session_state.dy += b
@@ -340,7 +313,7 @@ if f:
     specs = []
 
     if rects:
-        pick = st.selectbox("Change which one? (tick the box below the preview for all)", range(len(rects)),
+        pick = st.selectbox("Which match?", range(len(rects)),
                             format_func=lambda i: f"Match {i + 1} of {len(rects)}")
         key = (pno, find, pick, whole)
         if st.session_state.get("key") != key:
@@ -359,7 +332,6 @@ if f:
         info = st.session_state.info
         color = info["color"]
 
-        typed = new
         if not whole and new:
             tail, rects[pick], room = line_rest(page, rects[pick])
             new += tail
@@ -457,12 +429,6 @@ if f:
         st.warning("Text runs off the page at this size. Pinch the blue box smaller.")
 
     can_enter = bool(rects and new and ok)
-    all_pages = False
-    if rects and new and not whole:
-        all_pages = st.checkbox(f"Change all {sum(len(all_hits(pg, find)) for pg in doc)} matches in this PDF")
-        if all_pages:
-            found = [len(all_hits(pg, find)) for pg in doc]
-            st.info(f"{sum(found)} matches on {sum(1 for n in found if n)} pages will change.")
 
     with action_bar:
         c1, c2, c3 = st.columns([1, 1, 3])
@@ -494,9 +460,7 @@ if f:
             )
 
             # Apply the requested edit.
-            if all_pages:
-                edit_ok = replace_all(committed_doc, find, typed, fonts, match, fontfile, autofit) > 0
-            elif whole:
+            if whole:
                 edit_ok = replace_lines(
                     committed_doc,
                     pno,
