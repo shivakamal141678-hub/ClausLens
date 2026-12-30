@@ -180,8 +180,8 @@ def fit_size(new, start, rect, buf, fontfile):
 
 def replace_one(doc, pno, rect, new, size, fontfile, color, buf, oy, dx=0.0, dy=0.0):
     page = doc[pno]
-    page.add_redact_annot(rect, fill=(1, 1, 1))
-    page.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_NONE)
+    page.add_redact_annot(rect, fill=False)
+    page.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_NONE, graphics=pymupdf.PDF_REDACT_LINE_ART_NONE)
     kw = font_kw(page, buf, fontfile)
     page.insert_text((rect.x0 + dx, oy + dy), new, fontsize=size, color=color, **kw)
     return True
@@ -223,8 +223,8 @@ def replace_lines(doc, pno, rect, specs, delta, dx=0.0, dy=0.0):
     limit = page.rect.x1 - 5
     fits = all(s["x"] + dx + text_width(s["text"], max(4, s["size"] + delta), s["buf"], s["fontfile"]) <= limit
                for s in specs if s["text"].strip())
-    page.add_redact_annot(rect, fill=(1, 1, 1))
-    page.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_NONE)
+    page.add_redact_annot(rect, fill=False)
+    page.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_NONE, graphics=pymupdf.PDF_REDACT_LINE_ART_NONE)
     for i, s in enumerate(specs):
         if not s["text"].strip():
             continue
