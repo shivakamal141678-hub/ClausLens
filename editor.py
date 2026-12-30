@@ -66,7 +66,32 @@ def default_font(orig, fonts, bold, italic):
             return cand
     return list(fonts)[0]
 
+def full_number(page, rect):
+    for b in page.get_text("rawdict")["blocks"]:
+        for l in b.get("lines", []):
+            ch = [c for s in l["spans"] for c in s["chars"]]
+            hit = [i for i, c in enumerate(ch)
+                   if pymupdf.Point((c["bbox"][0]+c["bbox"][2])/2,
+                                    (c["bbox"][1]+c["bbox"][3])/2) in rect]
+            if not hit:
+                continue
+            i, j = hit[0], hit[-1]
 
+            def digit(k):
+                return 0 <= k < len(ch) and ch[k]["c"].isdigit()
+
+            while digit(i) and (digit(i-1) or (i > 0 and ch[i-1]["c"] in ",." and digit(i-2))):
+                i -= 1
+            while digit(j) and (digit(j+1) or (j+1 < len(ch) and ch[j+1]["c"] in ",." and digit(j+2))):
+                j += 1
+            return pymupdf.Rect(min(rect.x0, ch[i]["bbox"][0]), rect.y0,
+                                max(rect.x1, ch[j]["bbox"][2]), rect.y1)
+    return rect
+
+
+def erase_strip(rect):
+    mid, h = (rect.y0 + rect.y1) / 2, rect.height
+    return pymupdf.Rect(rect.x0 + 0.5, mid - h*0.1, rect.x1 - 0.5, mid + h*0.1)
 def span_info(page, rect):
     for b in page.get_text("dict")["blocks"]:
         for l in b.get("lines", []):
@@ -114,7 +139,7 @@ def embedded_font(doc, page, orig, text):
         return None
     for t in page.get_fonts():
         xref, ext, base = t[0], t[1], t[3]
-        if o in base.lower() and ext in ("ttf", "otf"):
+        if o in base.lower() and ext in ("ttf", "otf", "cff"):
             try:
                 buf = doc.extract_font(xref)[3]
                 font = pymupdf.Font(fontbuffer=buf)
@@ -158,8 +183,9 @@ def find_blocks(page, find):
 
 def font_kw(page, buf, fontfile, tag=""):
     if buf:
-        page.insert_font(fontname="orig" + tag, fontbuffer=buf)
-        return {"fontname": "orig" + tag}
+        name = "F" + hashlib.md5(buf).hexdigest()[:8]
+        page.insert_font(fontname=name, fontbuffer=buf)
+        return {"fontname": name}
     if fontfile:
         return {"fontname": "cf" + tag, "fontfile": fontfile}
     return {"fontname": "helv"}
@@ -182,7 +208,7 @@ def fit_size(new, start, rect, buf, fontfile):
 
 def replace_one(doc, pno, rect, new, size, fontfile, color, buf, oy, dx=0.0, dy=0.0):
     page = doc[pno]
-    page.add_redact_annot(rect, fill=False)
+    page.add_redact_annot(erase_strip(rect), fill=False)
     page.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_NONE, graphics=pymupdf.PDF_REDACT_LINE_ART_NONE)
     kw = font_kw(page, buf, fontfile)
     page.insert_text((rect.x0 + dx, oy + dy), new, fontsize=size, color=color, **kw)
@@ -304,7 +330,7 @@ if f:
             rects = [r for r, _ in found]
             blines = [l for _, l in found]
         else:
-            rects = page.search_for(find)
+            rects = [full_number(page, r) for r in page.search_for(find)]
 
     pick = 0
     fontfile = None
@@ -333,9 +359,8 @@ if f:
         info = st.session_state.info
         color = info["color"]
 
-        if not whole and new:
-            tail, rects[pick], room = line_rest(page, rects[pick])
-            new += tail
+        if not whole:
+            room = rects[pick]
 
         match = st.checkbox("Match original font", value=True)
         autofit = st.checkbox("Auto-fit size when text changes", value=True)
@@ -555,3 +580,15 @@ if f:
         finally:
             if committed_doc:
                 committed_doc.close()
+    if undo_clicked and st.session_state.history:
+        st.session_state.pdf = st.session_state.history.pop()
+        if st.session_state.log:
+            st.session_state.log.pop()
+        st.session_state.n += 1
+        st.session_state.key = None
+        st.rerun()
+
+    st.caption(f"Saved edits: {len(st.session_state.history)}")
+    st.download_button("Download edited PDF", st.session_state.pdf,
+                       file_name="edited_" + st.session_state.name,
+                       mime="application/pdf")
