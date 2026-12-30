@@ -342,7 +342,6 @@ if f:
     if rects:
         pick = st.selectbox("Which match?", range(len(rects)),
                             format_func=lambda i: f"Match {i + 1} of {len(rects)}")
-        all_slot = st.empty()
         key = (pno, find, pick, whole)
         if st.session_state.get("key") != key:
             st.session_state.key = key
@@ -460,7 +459,7 @@ if f:
     can_enter = bool(rects and new and ok)
     all_pages = False
     if rects and new and not whole:
-        all_pages = all_slot.checkbox(f"Change all {sum(len(all_hits(pg, find)) for pg in doc)} matches in this PDF")
+        all_pages = st.checkbox(f"Change all {sum(len(all_hits(pg, find)) for pg in doc)} matches in this PDF")
         if all_pages:
             found = [len(all_hits(pg, find)) for pg in doc]
             st.info(f"{sum(found)} matches on {sum(1 for n in found if n)} pages will change.")
