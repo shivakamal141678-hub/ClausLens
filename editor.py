@@ -555,3 +555,15 @@ if f:
         finally:
             if committed_doc is not None:
                 committed_doc.close()
+
+    if st.session_state.log:
+        st.subheader(f"Applied edits ({len(st.session_state.log)})")
+        for i, c in enumerate(st.session_state.log, 1):
+            st.write(f"{i}. {c}")
+
+        out = pymupdf.open(stream=st.session_state.pdf, filetype="pdf")
+        for pg in out:
+            pg.insert_text((20, pg.rect.height - 12), "Edited with ClausLens",
+                           fontsize=8, color=(0.4, 0.4, 0.4))
+        st.download_button("Download edited PDF", out.tobytes(),
+                           f"{Path(f.name).stem}_edited.pdf", mime="application/pdf")
