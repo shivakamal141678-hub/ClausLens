@@ -441,7 +441,7 @@ with pdf:
     </div>
     """, unsafe_allow_html=True)
 
-    if st.button("Open PDF Editor →", key="pdf", use_container_width=True):
+    if st.button("Open PDF Editor →", key="open_pdf", use_container_width=True):
         st.switch_page("editor.py")
 
 
