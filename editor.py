@@ -180,8 +180,8 @@ def fit_size(new, start, rect, buf, fontfile):
 
 def replace_one(doc, pno, rect, new, size, fontfile, color, buf, oy, dx=0.0, dy=0.0):
     page = doc[pno]
-    page.add_redact_annot(rect, fill=False)
-    page.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_NONE, graphics=pymupdf.PDF_REDACT_LINE_ART_NONE)
+    page.add_redact_annot(rect, fill=(1, 1, 1))
+    page.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_NONE)
     kw = font_kw(page, buf, fontfile)
     page.insert_text((rect.x0 + dx, oy + dy), new, fontsize=size, color=color, **kw)
     return True
@@ -223,8 +223,8 @@ def replace_lines(doc, pno, rect, specs, delta, dx=0.0, dy=0.0):
     limit = page.rect.x1 - 5
     fits = all(s["x"] + dx + text_width(s["text"], max(4, s["size"] + delta), s["buf"], s["fontfile"]) <= limit
                for s in specs if s["text"].strip())
-    page.add_redact_annot(rect, fill=False)
-    page.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_NONE, graphics=pymupdf.PDF_REDACT_LINE_ART_NONE)
+    page.add_redact_annot(rect, fill=(1, 1, 1))
+    page.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_NONE)
     for i, s in enumerate(specs):
         if not s["text"].strip():
             continue
@@ -239,6 +239,7 @@ def nudge(a, b):
     st.session_state.dy += b
 
 
+st.title("PDF Editor")
 fonts = load_fonts()
 if not fonts:
     st.warning("No fonts found in the fonts/ folder. Using Helvetica only.")
@@ -432,6 +433,7 @@ if f:
     if not ok:
         st.warning("Text runs off the page at this size. Pinch the blue box smaller.")
 
+    
     can_enter = bool(rects and new and ok)
 
     with action_bar:
@@ -452,102 +454,34 @@ if f:
 
     # Apply PDF edit
     if enter_clicked and can_enter:
-        reservation = None
-        committed_doc = None
+        reservation = reserve_usage(db, email, "pdf_edit", premium)
 
-        try:
-            # Start from the latest saved PDF.
-            committed_doc = pymupdf.open(
-                stream=st.session_state.pdf,
-                filetype="pdf"
+        if not reservation["allowed"]:
+            st.error(
+                "You've reached your daily limit of 10 PDF edits. "
+                "Upgrade to Premium for unlimited editing."
             )
-
-            # Apply the requested edit.
-            if whole:
-                edit_ok = replace_lines(
-                    committed_doc,
-                    pno,
-                    rects[pick],
-                    specs,
-                    st.session_state.size - info["size"],
-                    dx,
-                    dy
-                )
-            else:
-                edit_ok = replace_one(
-                    committed_doc,
-                    pno,
-                    rects[pick],
-                    new,
-                    st.session_state.size,
-                    fontfile,
-                    color,
-                    buf,
-                    info["oy"],
-                    dx,
-                    dy
+        else:
+            try:
+                st.session_state.history.append(st.session_state.pdf)
+                st.session_state.log.append(
+                    f"{find[:30]}  →  {new.splitlines()[0][:30]}"
                 )
 
-            if not edit_ok:
-                st.error("The edit could not be applied. No credit was used.")
-
-            else:
-                updated_pdf = committed_doc.tobytes(
-                    garbage=3,
-                    deflate=True
+                st.session_state.pdf = pdoc.tobytes(
+                    garbage=3, deflate=True
                 )
 
-                reservation = reserve_usage(
-                    db, email, "pdf_edit", premium
-                )
+                finish_usage(db, email, reservation["id"], True)
 
-                if not reservation["allowed"]:
-                    # scroll_to_limit
-                    import time
-                    import streamlit.components.v1 as scroll_js
-                    scroll_js.html(f"""<script>
-                    // {time.time()}
-                    setTimeout(() => {{
-                      const spot = window.frameElement;
-                      spot.style.scrollMarginTop = '70px';
-                      spot.scrollIntoView({{behavior: 'smooth', block: 'start'}});
-                    }}, 600);
-                    </script>""", height=1)
-                    st.error(
-                        "You've reached your daily limit of 10 PDF edits. "
-                        "Upgrade to Premium for unlimited editing."
-                    )
-                else:
-                    st.session_state.history.append(
-                        st.session_state.pdf
-                    )
+                st.session_state.n += 1
+                st.session_state.key = None
+                st.session_state.flash = "Edit applied. You can make the next one."
+                st.rerun()
 
-                    st.session_state.pdf = updated_pdf
-
-                    st.session_state.log.append(
-                        f"{find[:30]} → {new.splitlines()[0][:30]}"
-                    )
-
-                    finish_usage(
-                        db, email, reservation["id"], True
-                    )
-
-                    st.session_state.n += 1
-                    st.session_state.key = None
-                    st.session_state.flash = "Edit applied successfully."
-
-                    st.rerun()
-
-        except Exception:
-            if reservation and reservation["id"]:
-                finish_usage(
-                    db, email, reservation["id"], False
-                )
-            raise
-
-        finally:
-            if committed_doc:
-                committed_doc.close()
+            except Exception:
+                finish_usage(db, email, reservation["id"], False)
+                raise
 
     # Undo
     if undo_clicked and st.session_state.history:
@@ -573,7 +507,6 @@ if f:
             filetype="pdf"
         )
         st.image(final[pno].get_pixmap(dpi=100).tobytes("png"))
-        final.close()
 
     # Pending edit warning
     if can_enter:
