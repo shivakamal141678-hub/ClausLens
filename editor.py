@@ -340,7 +340,7 @@ if f:
     specs = []
 
     if rects:
-        pick = st.selectbox("Which match?", range(len(rects)),
+        pick = st.selectbox("Change which one? (tick the box below the preview for all)", range(len(rects)),
                             format_func=lambda i: f"Match {i + 1} of {len(rects)}")
         key = (pno, find, pick, whole)
         if st.session_state.get("key") != key:
