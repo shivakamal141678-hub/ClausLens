@@ -417,7 +417,7 @@ if f:
                     size=float(st.session_state.size), edit=edit, key="pv", default=None)
     if click and click.get("id") != st.session_state.get("last_click"):
         st.session_state.last_click = click["id"]
-        st.session_state.size = max(4.0, min(72.0, float(click["size"])))
+        st.session_state.size = max(4.0, min(72.0, st.session_state.size + float(click.get("delta", 0))))
         st.session_state.dx += float(click.get("mx", 0)) * W
         st.session_state.dy += float(click.get("my", 0)) * H
         st.rerun()
