@@ -247,6 +247,7 @@ if not fonts:
 if st.session_state.get("flash"):
     st.success(st.session_state.pop("flash"))
 
+st.caption(f"DEBUG saved edits: {len(st.session_state.get('history', []))}")
 f = st.file_uploader("Upload PDF", type="pdf")
 
 if f:
