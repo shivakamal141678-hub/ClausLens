@@ -66,24 +66,47 @@ def admin_panel(db, today, add_months):
         st.write(f"{email} | UTR: {utr}")
 
         if st.button("Approve", key="a" + utr):
-            end = add_months(today, 1) - timedelta(days=1)
+            users = (
+                db.table("app_users")
+                .select("paid_until")
+                .eq("email", email)
+                .execute()
+                .data
+            )
+
+            if not users:
+                st.error("User account not found.")
+                continue
+
+            current_expiry = users[0].get("paid_until")
+
+            if current_expiry:
+                from datetime import date
+
+                expiry = date.fromisoformat(current_expiry)
+                start = max(today, expiry)
+            else:
+                start = today
+
+            end = add_months(start, 1)
 
             db.table("app_users").update({
                 "billing_start": today.isoformat(),
                 "paid_until": end.isoformat(),
+                "plan": "premium",
             }).eq("email", email).execute()
 
             db.table("payments").update({
                 "status": "approved"
             }).eq("utr", utr).execute()
 
-            st.success("Payment approved!")
+            st.success(f"Premium activated for {email}!")
             st.rerun()
 
         if st.button("Reject", key="r" + utr):
-            db.table("payments").delete().eq(
-                "utr", utr
-            ).execute()
+            db.table("payments").update({
+                "status": "rejected"
+            }).eq("utr", utr).execute()
 
             st.success("Payment rejected.")
             st.rerun()

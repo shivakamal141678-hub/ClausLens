@@ -9,6 +9,7 @@ import time
 import traceback
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
+from font_replace import replace_text
 
 import cv2
 import numpy as np
