@@ -452,6 +452,13 @@ if f:
         )
 
     
+    if undo_clicked and st.session_state.history:
+        st.session_state.pdf = st.session_state.history.pop()
+        st.session_state.n += 1
+        st.session_state.key = None
+        st.session_state.fitkey = None
+        st.rerun()
+
     # Apply PDF edit
     if enter_clicked and can_enter:
         reservation = None
