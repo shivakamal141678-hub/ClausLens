@@ -2,8 +2,6 @@ from comp import declare
 import base64
 import hashlib
 from pathlib import Path
-from billing import paywall
-from plan_ui import render_plan_card
 
 import pymupdf
 import streamlit as st
@@ -32,15 +30,10 @@ remaining = remaining_usage(
     db, email, "pdf_edit", premium
 )
 
-render_plan_card(
-    "PDF Editor",
-    premium,
-    [
-        "Unlimited PDF edits." if premium
-        else f"{remaining}/{limit} edits remaining today.",
-        "Free plan resets daily. Premium removes the daily edit limit.",
-    ],
-)
+if premium:
+    st.caption("Premium · Unlimited PDF edits")
+else:
+    st.caption(f"Free plan · {remaining}/{limit} edits remaining today")
 
 preview = declare(
     "preview_widget", path=str(Path(__file__).parent / "preview_widget"))
@@ -429,7 +422,6 @@ if f:
         st.session_state.dy += float(click.get("my", 0)) * H
         st.rerun()
 
-   
     if rects and new:
         b1, b2, b3, b4 = st.columns(4)
         b1.button("←", on_click=nudge, args=(-1, 0), key="n_left")
@@ -440,6 +432,7 @@ if f:
     if not ok:
         st.warning("Text runs off the page at this size. Pinch the blue box smaller.")
 
+   
     can_enter = bool(rects and new and ok)
 
     with action_bar:
@@ -458,99 +451,136 @@ if f:
             key="undo_btn"
         )
 
-    
     # Apply PDF edit
-    if enter_clicked and can_enter:
-        reservation = None
-        committed_doc = None
+if enter_clicked and can_enter:
 
-        try:
-            # Start from the latest saved PDF.
-            committed_doc = pymupdf.open(
-                stream=st.session_state.pdf,
-                filetype="pdf"
+    reservation = None
+    committed_doc = None
+
+    try:
+        # Start from the latest SAVED PDF, not the preview document.
+        committed_doc = pymupdf.open(
+            stream=st.session_state.pdf,
+            filetype="pdf"
+        )
+
+        # Apply the requested edit to the saved PDF.
+        if whole:
+            edit_ok = replace_lines(
+                committed_doc,
+                pno,
+                rects[pick],
+                specs,
+                st.session_state.size - info["size"],
+                dx,
+                dy
+            )
+        else:
+            edit_ok = replace_one(
+                committed_doc,
+                pno,
+                rects[pick],
+                new,
+                st.session_state.size,
+                fontfile,
+                color,
+                buf,
+                info["oy"],
+                dx,
+                dy
             )
 
-            # Apply the requested edit.
-            if whole:
-                edit_ok = replace_lines(
-                    committed_doc,
-                    pno,
-                    rects[pick],
-                    specs,
-                    st.session_state.size - info["size"],
-                    dx,
-                    dy
+        if not edit_ok:
+            st.error("The edit could not be applied. No credit was used.")
+        else:
+            # Generate the edited PDF before consuming a credit.
+            updated_pdf = committed_doc.tobytes(
+                garbage=3,
+                deflate=True
+            )
+
+            # Reserve usage only after the edit has been generated.
+            reservation = reserve_usage(
+                db, email, "pdf_edit", premium
+            )
+
+            if not reservation["allowed"]:
+                st.error(
+                    "You've reached your daily limit of 10 PDF edits. "
+                    "Upgrade to Premium for unlimited editing."
                 )
             else:
-                edit_ok = replace_one(
-                    committed_doc,
-                    pno,
-                    rects[pick],
-                    new,
-                    st.session_state.size,
-                    fontfile,
-                    color,
-                    buf,
-                    info["oy"],
-                    dx,
-                    dy
+                # Commit the new PDF and preserve undo history.
+                st.session_state.history.append(
+                    st.session_state.pdf
                 )
 
-            if not edit_ok:
-                st.error("The edit could not be applied. No credit was used.")
+                st.session_state.pdf = updated_pdf
 
-            else:
-                updated_pdf = committed_doc.tobytes(
-                    garbage=3,
-                    deflate=True
+                st.session_state.log.append(
+                    f"{find[:30]} → {new.splitlines()[0][:30]}"
                 )
 
-                reservation = reserve_usage(
-                    db, email, "pdf_edit", premium
-                )
-
-                if not reservation["allowed"]:
-                    st.error(
-                        "You've reached your daily limit of 10 PDF edits."
-                    )
-
-                    st.info(
-                        "Upgrade to Premium for ₹69/month "
-                        "and get unlimited PDF editing."
-                    )
-
-                    with st.expander("Upgrade to Premium – ₹69/month"):
-                        paywall(db, email)
-
-                else:
-                    st.session_state.history.append(
-                        st.session_state.pdf
-                    )
-
-                    st.session_state.pdf = updated_pdf
-
-                    st.session_state.log.append(
-                        f"{find[:30]} → {new.splitlines()[0][:30]}"
-                    )
-
-                    finish_usage(
-                        db, email, reservation["id"], True
-                    )
-
-                    st.session_state.n += 1
-                    st.session_state.key = None
-                    st.session_state.flash = "Edit applied successfully."
-
-                    st.rerun()
-
-        except Exception:
-            if reservation and reservation["id"]:
                 finish_usage(
-                    db, email, reservation["id"], False
+                    db, email, reservation["id"], True
                 )
-            raise
 
-        finally:
-            if committed_doc:
-                committed_doc.close()
+                st.session_state.n += 1
+                st.session_state.key = None
+                st.session_state.flash = (
+                    "Edit applied successfully."
+                )
+
+                st.rerun()
+
+    except Exception:
+        if reservation and reservation["id"]:
+            finish_usage(
+                db, email, reservation["id"], False
+            )
+        raise
+
+    finally:
+        if committed_doc:
+            committed_doc.close()
+
+    # Undo
+    if undo_clicked and st.session_state.history:
+        st.session_state.pdf = st.session_state.history.pop()
+
+        if st.session_state.log:
+            st.session_state.log.pop()
+
+        st.session_state.n += 1
+        st.session_state.key = None
+        st.rerun()
+
+    # Applied edits
+    if st.session_state.log:
+        st.subheader(f"Applied edits ({len(st.session_state.log)})")
+        for i, c in enumerate(st.session_state.log, 1):
+            st.write(f"{i}. {c}")
+
+    # Final PDF preview
+    with st.expander("Final PDF preview (this is what you will print)"):
+        final = pymupdf.open(
+            stream=st.session_state.pdf,
+            filetype="pdf"
+        )
+        st.image(final[pno].get_pixmap(dpi=100).tobytes("png"))
+
+    # Pending edit warning
+    if can_enter:
+        st.info(
+            "You have a typed edit that is not applied yet. "
+            "Press ✓ Enter first, or it won't be in the download."
+        )
+
+    # Download
+    st.download_button(
+        "Save PDF to print",
+        st.session_state.pdf,
+        f"{Path(f.name).stem}_edited.pdf",
+        mime="application/pdf"
+    )
+ 
