@@ -12,3 +12,6 @@ textColor = "#F5F6FA"
 
 [client]
 toolbarMode = "viewer"
+ 
+[client]
+toolbarMode = "minimal"
