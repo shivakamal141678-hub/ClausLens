@@ -1379,17 +1379,7 @@ if uploaded:
         import io
         from tap_fill import tap_to_fill
 
-        final_img = tap_to_fill(preview)
-
-        pdf_buf = io.BytesIO()
-        final_img.save(pdf_buf, format="PDF", resolution=final_img.width / 8.27)
-        st.download_button(
-            "Download auto-filled PDF (print)",
-            data=pdf_buf.getvalue(),
-            file_name="form_with_answers.pdf",
-            mime="application/pdf",
-            key="ov",
-        )
+        tap_to_fill(img, st.session_state["fields"], vals, USER)
 
     except Exception as e:
         st.error(
