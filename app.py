@@ -777,18 +777,11 @@ def ask_gemini(contents):
 
 
 PROMPT = """
-Read this form and identify every blank the applicant must fill.
-
-Return JSON only: a list of objects containing:
-- field_en: short English label for the blank
-- box: [ymin, xmin, ymax, xmax] coordinates on a 0-1000 scale
-- type: text, number, date, signature, or photo
-
-Include passport-size photo boxes as type photo.
-Identify signature boxes as type signature.
-Do not return Hindi or Telugu translations.
-Do not return answers or personal information.
-Keep labels short and coordinates accurate.
+Recognize all user-fillable fields in this document.
+Return JSON only as a list containing:
+field_en, box [ymin,xmin,ymax,xmax] (0-1000), type.
+Include text, number, date, signature and photo fields.
+Return only actual fillable areas with accurate coordinates.
 """
 
 
