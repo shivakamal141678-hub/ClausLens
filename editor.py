@@ -1,3 +1,5 @@
+import threading
+import re
 from comp import declare
 import base64
 import hashlib
@@ -68,17 +70,21 @@ def default_font(orig, fonts, bold, italic):
 
 
 def span_info(page, rect):
+    best, area = None, 0
     for b in page.get_text("dict")["blocks"]:
         for l in b.get("lines", []):
             for s in l["spans"]:
-                if pymupdf.Rect(s["bbox"]).intersects(rect):
-                    fl = s["flags"]
-                    return {"size": round(s["size"], 1), "font": s["font"],
-                            "color": pymupdf.sRGB_to_pdf(s["color"]),
-                            "bold": bool(fl & 16), "italic": bool(fl & 2),
-                            "oy": s["origin"][1]}
-    return {"size": 11.0, "font": "unknown", "color": (0, 0, 0),
-            "bold": False, "italic": False, "oy": rect.y1 - 2}
+                a = (pymupdf.Rect(s["bbox"]) & rect).get_area()
+                if a > area:
+                    best, area = s, a
+    if not best:
+        return {"size": 11.0, "font": "unknown", "color": (0, 0, 0),
+                "bold": False, "italic": False, "oy": rect.y1 - 2}
+    fl = best["flags"]
+    return {"size": round(best["size"], 1), "font": best["font"],
+            "color": pymupdf.sRGB_to_pdf(best["color"]),
+            "bold": bool(fl & 16), "italic": bool(fl & 2),
+            "oy": best["origin"][1]}
 
 
 def line_rest(page, rect):
@@ -109,16 +115,23 @@ def line_rest(page, rect):
 
 
 def embedded_font(doc, page, orig, text):
-    o = orig.split("+")[-1].lower()
+    def clean(n):
+        return re.sub(r"[^a-z0-9]", "", n.split("+")[-1].lower())
+    o = clean(orig)
     if not o or o == "unknown":
         return None
+    used = {c["c"] for b in page.get_text("rawdict")["blocks"]
+            for l in b.get("lines", []) for s in l["spans"]
+            if clean(s["font"]) == o for c in s["chars"]}
+    need = {c for c in text if not c.isspace()}
+    if not need <= used:
+        return None
     for t in page.get_fonts():
-        xref, ext, base = t[0], t[1], t[3]
-        if o in base.lower() and ext in ("ttf", "otf"):
+        if clean(t[3]) == o and t[1] in ("ttf", "otf"):
             try:
-                buf = doc.extract_font(xref)[3]
+                buf = doc.extract_font(t[0])[3]
                 font = pymupdf.Font(fontbuffer=buf)
-                if all(font.has_glyph(ord(c)) for c in text if not c.isspace()):
+                if all(font.has_glyph(ord(c)) for c in need):
                     return buf
             except Exception:
                 pass
@@ -128,7 +141,7 @@ def embedded_font(doc, page, orig, text):
 def find_blocks(page, find):
     out, seen = [], []
     blocks = page.get_text("dict")["blocks"]
-    for h in page.search_for(find):
+    for h in find_rects(page, find):
         for b in blocks:
             if b["type"] != 0:
                 continue
@@ -157,11 +170,14 @@ def find_blocks(page, find):
 
 
 def font_kw(page, buf, fontfile, tag=""):
+    # A unique name per font, so a later edit never reuses an earlier font.
     if buf:
-        page.insert_font(fontname="orig" + tag, fontbuffer=buf)
-        return {"fontname": "orig" + tag}
+        name = "f" + hashlib.md5(buf).hexdigest()[:10]
+        page.insert_font(fontname=name, fontbuffer=buf)
+        return {"fontname": name}
     if fontfile:
-        return {"fontname": "cf" + tag, "fontfile": fontfile}
+        name = "c" + hashlib.md5(fontfile.encode()).hexdigest()[:10]
+        return {"fontname": name, "fontfile": fontfile}
     return {"fontname": "helv"}
 
 
@@ -182,8 +198,7 @@ def fit_size(new, start, rect, buf, fontfile):
 
 def replace_one(doc, pno, rect, new, size, fontfile, color, buf, oy, dx=0.0, dy=0.0):
     page = doc[pno]
-    page.add_redact_annot(rect, fill=False)
-    page.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_NONE, graphics=pymupdf.PDF_REDACT_LINE_ART_NONE)
+    erase(page, rect)
     kw = font_kw(page, buf, fontfile)
     page.insert_text((rect.x0 + dx, oy + dy), new, fontsize=size, color=color, **kw)
     return True
@@ -225,8 +240,7 @@ def replace_lines(doc, pno, rect, specs, delta, dx=0.0, dy=0.0):
     limit = page.rect.x1 - 5
     fits = all(s["x"] + dx + text_width(s["text"], max(4, s["size"] + delta), s["buf"], s["fontfile"]) <= limit
                for s in specs if s["text"].strip())
-    page.add_redact_annot(rect, fill=False)
-    page.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_NONE, graphics=pymupdf.PDF_REDACT_LINE_ART_NONE)
+    erase(page, rect)
     for i, s in enumerate(specs):
         if not s["text"].strip():
             continue
@@ -241,6 +255,89 @@ def nudge(a, b):
     st.session_state.dy += b
 
 
+def erase(page, rect):
+    # Erase a thin middle band of EACH line inside rect, so neighbours survive.
+    for b in page.get_text("dict")["blocks"]:
+        for l in b.get("lines", []):
+            r = pymupdf.Rect(l["bbox"])
+            if not rect.y0 <= (r.y0 + r.y1) / 2 <= rect.y1:
+                continue
+            x0, x1 = max(r.x0, rect.x0), min(r.x1, rect.x1)
+            if x1 - x0 < 1:
+                continue
+            h = r.height
+            page.add_redact_annot(pymupdf.Rect(x0 + 0.3, r.y0 + h * 0.4,
+                                               x1 - 0.3, r.y1 - h * 0.4), fill=False)
+    page.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_NONE,
+                          graphics=pymupdf.PDF_REDACT_LINE_ART_NONE)
+
+
+def find_rects(page, find):
+    chars = []
+    for b in page.get_text("rawdict")["blocks"]:
+        for l in b.get("lines", []):
+            for s in l["spans"]:
+                for c in s["chars"]:
+                    chars.append((c["origin"][1], c["bbox"][0], c["c"],
+                                  pymupdf.Rect(c["bbox"]), s["size"]))
+    rows = []
+    for ch in sorted(chars, key=lambda c: c[0]):
+        if rows and ch[0] - rows[-1][-1][0] < 2:
+            rows[-1].append(ch)
+        else:
+            rows.append([ch])
+    target, out = " ".join(find.lower().split()), []
+    if not target:
+        return out
+    for row in rows:
+        text, boxes, prev = "", [], None
+        for _, x, c, box, size in sorted(row, key=lambda c: c[1]):
+            c = " " if c.isspace() else c.lower()[:1]
+            if prev:
+                if c == prev[0] and abs(x - prev[1].x0) < 1:
+                    continue
+                if x - prev[1].x1 > size * 0.25 and c != " " and prev[0] != " ":
+                    text += " "
+                    boxes.append(None)
+            prev = (c, box)
+            if c == " " and text.endswith(" "):
+                continue
+            text += c
+            boxes.append(box)
+        i = text.find(target)
+        while i >= 0:
+            end = i + len(target)
+            part = ((i > 0 and text[i-1].isalnum() and target[0].isalnum()) or
+                    (end < len(text) and text[end].isalnum() and target[-1].isalnum()))
+            if not part:
+                r = pymupdf.Rect()
+                for box in boxes[i:end]:
+                    if box:
+                        r |= box
+                out.append(r)
+            i = text.find(target, end)
+    return out
+
+
+def normalize(data):
+    # Turn rotated pages upright so the boxes and new text line up.
+    d = pymupdf.open(stream=data, filetype="pdf")
+    if d.needs_pass:
+        raise ValueError("password protected")
+    if not any(p.rotation for p in d):
+        return data
+    for p in d:
+        if p.rotation:
+            p.remove_rotation()
+    return d.tobytes(garbage=3, deflate=True)
+
+
+@st.cache_resource
+def pdf_lock():
+    # PyMuPDF is not thread safe: let one user's run use it at a time.
+    return threading.RLock()
+
+
 fonts = load_fonts()
 if not fonts:
     st.warning("No fonts found in the fonts/ folder. Using Helvetica only.")
@@ -251,326 +348,332 @@ if st.session_state.get("flash"):
 f = st.file_uploader("Upload PDF", type="pdf")
 
 if f:
-    # Hash the original upload so saved edits survive Streamlit reruns.
-    uploaded_pdf_bytes = f.getvalue()
-    uploaded_pdf_hash = hashlib.sha256(uploaded_pdf_bytes).hexdigest()
+    with pdf_lock():
+        # Hash the original upload so saved edits survive Streamlit reruns.
+        uploaded_pdf_bytes = f.getvalue()
+        uploaded_pdf_hash = hashlib.sha256(uploaded_pdf_bytes).hexdigest()
 
-    if st.session_state.get("upload_hash") != uploaded_pdf_hash or "pdf" not in st.session_state:
-        st.session_state.upload_hash = uploaded_pdf_hash
-        st.session_state.name = f.name
-        st.session_state.pdf = uploaded_pdf_bytes
-        st.session_state.history = []
-        st.session_state.n = 0
-        st.session_state.key = None
-        st.session_state.fitkey = None
-        st.session_state.size = 11.0
-        st.session_state.log = []
-        st.session_state.dx = 0.0
-        st.session_state.dy = 0.0
-        st.session_state.last_click = None
-
-    doc = pymupdf.open(stream=st.session_state.pdf, filetype="pdf")
-    pno = int(st.number_input("Page", 1, len(doc), 1)) - 1
-    page = doc[pno]
-
-    # Scanned pages and "Print to PDF" files can have no real text to edit.
-    if not any(p.get_text().strip() for p in doc):
-        st.error("This PDF can't be edited: it has no real text, only pictures or shapes "
-                 "of letters (common with scans and 'Print to PDF').")
-        st.info("Open the original Word file, choose Save As → PDF, and upload that one.")
-        st.image(page.get_pixmap(dpi=100).tobytes("png"))
-        st.stop()
-    if not page.get_text().strip():
-        st.warning("This page has no editable text. Try another page.")
-
-    with st.expander("Show text on this page (copy a line into Find)"):
-        st.code(page.get_text(), language=None)
-
-    n = st.session_state.n
-    find = st.text_input("Find (first line of the text you want to change)",
-                         key=f"find_{n}").strip()
-    new = st.text_area("Replace with (paste one or many lines)",
-                       key=f"new_{n}", height=180) if find else ""
-    new = new.strip("\n")
-    whole = "\n" in new
-
-    action_bar = st.container()
-
-    rects, blines = [], []
-    if find:
-        if whole:
-            found = find_blocks(page, find)
-            rects = [r for r, _ in found]
-            blines = [l for _, l in found]
-        else:
-            rects = page.search_for(find)
-
-    pick = 0
-    fontfile = None
-    color = (0, 0, 0)
-    buf = None
-    info = None
-    specs = []
-
-    if rects:
-        pick = st.selectbox("Which match?", range(len(rects)),
-                            format_func=lambda i: f"Match {i + 1} of {len(rects)}")
-        key = (pno, find, pick, whole)
-        if st.session_state.get("key") != key:
-            st.session_state.key = key
+        if st.session_state.get("upload_hash") != uploaded_pdf_hash or "pdf" not in st.session_state:
+            st.session_state.upload_hash = uploaded_pdf_hash
+            st.session_state.name = f.name
+            try:
+                st.session_state.pdf = normalize(uploaded_pdf_bytes)
+            except Exception:
+                st.session_state.pop("upload_hash", None)
+                st.error("This PDF is damaged or password protected. Upload another one.")
+                st.stop()
+            st.session_state.history = []
+            st.session_state.n = 0
+            st.session_state.key = None
+            st.session_state.fitkey = None
+            st.session_state.size = 11.0
+            st.session_state.log = []
             st.session_state.dx = 0.0
             st.session_state.dy = 0.0
+            st.session_state.last_click = None
+
+        doc = pymupdf.open(stream=st.session_state.pdf, filetype="pdf")
+        pno = int(st.number_input("Page", 1, len(doc), 1)) - 1
+        page = doc[pno]
+
+        # Scanned pages and "Print to PDF" files can have no real text to edit.
+        if not any(p.get_text().strip() for p in doc):
+            st.error("This PDF can't be edited: it has no real text, only pictures or shapes "
+                     "of letters (common with scans and 'Print to PDF').")
+            st.info("Open the original Word file, choose Save As → PDF, and upload that one.")
+            st.image(page.get_pixmap(dpi=100).tobytes("png"))
+            st.stop()
+        if not page.get_text().strip():
+            st.warning("This page has no editable text. Try another page.")
+
+        with st.expander("Show text on this page (copy a line into Find)"):
+            st.code(page.get_text(), language=None)
+
+        n = st.session_state.n
+        find = st.text_input("Find (first line of the text you want to change)",
+                             key=f"find_{n}").strip()
+        new = st.text_area("Replace with (paste one or many lines)",
+                           key=f"new_{n}", height=180) if find else ""
+        new = new.strip("\n")
+        whole = "\n" in new
+
+        action_bar = st.container()
+
+        rects, blines = [], []
+        if find:
             if whole:
-                l0 = blines[pick][0]
-                st.session_state.info = {"size": l0["size"], "font": l0["font"],
-                                         "color": l0["color"], "bold": l0["bold"],
-                                         "italic": l0["italic"], "oy": l0["y"]}
+                found = find_blocks(page, find)
+                rects = [r for r, _ in found]
+                blines = [l for _, l in found]
             else:
-                st.session_state.info = span_info(page, rects[pick])
-            st.session_state.size = st.session_state.info["size"]
+                rects = find_rects(page, find)
 
-        info = st.session_state.info
-        color = info["color"]
+        pick = 0
+        fontfile = None
+        color = (0, 0, 0)
+        buf = None
+        info = None
+        specs = []
 
-        if not whole and new:
-            tail, rects[pick], room = line_rest(page, rects[pick])
-            new += tail
-
-        match = st.checkbox("Match original font", value=True)
-        autofit = st.checkbox("Auto-fit size when text changes", value=True)
-        st.caption(f"Original font: {info['font']}")
-
-        if fonts:
-            names = list(fonts)
-            idx = names.index(default_font(info["font"], fonts, info["bold"], info["italic"]))
-            choice = st.selectbox("Font (used when 'Match original font' is off)", names,
-                                  index=idx, key=f"font_{pno}_{find}_{pick}_{whole}")
-            fontfile = fonts[choice]
-
-        if whole:
-            if new:
-                nl = new.split("\n")
-                specs = line_specs(doc, page, nl, blines[pick], match, fonts, fontfile)
-                st.caption("Each line uses its own original font, size and color.")
-                if len(nl) > len(blines[pick]):
-                    st.caption(f"You have {len(nl) - len(blines[pick])} more line(s) than the original. "
-                               "They are placed below and may overlap other text.")
-        elif match and new:
-            buf = embedded_font(doc, page, info["font"], new)
-            st.caption("Using the PDF's own font." if buf else
-                       "Original font can't type these letters. Using the closest lookalike.")
-
-        if autofit and new:
-            fk = (key, new, fontfile, match)
-            if st.session_state.get("fitkey") != fk:
-                st.session_state.fitkey = fk
+        if rects:
+            pick = st.selectbox("Which match?", range(len(rects)),
+                                format_func=lambda i: f"Match {i + 1} of {len(rects)}")
+            key = (pno, find, pick, whole)
+            if st.session_state.get("key") != key:
+                st.session_state.key = key
+                st.session_state.dx = 0.0
+                st.session_state.dy = 0.0
                 if whole:
-                    st.session_state.size = fit_lines(specs, info["size"], info["size"],
-                                                      rects[pick].x1)
+                    l0 = blines[pick][0]
+                    st.session_state.info = {"size": l0["size"], "font": l0["font"],
+                                             "color": l0["color"], "bold": l0["bold"],
+                                             "italic": l0["italic"], "oy": l0["y"]}
                 else:
-                    st.session_state.size = fit_size(new, info["size"], room,
-                                                     buf, fontfile)
+                    st.session_state.info = span_info(page, rects[pick])
+                st.session_state.size = st.session_state.info["size"]
 
-    dx = st.session_state.dx
-    dy = st.session_state.dy
+            info = st.session_state.info
+            color = info["color"]
 
-    pdoc = pymupdf.open(stream=st.session_state.pdf, filetype="pdf")
-    ok = True
-    if rects and new:
-        if whole:
-            ok = replace_lines(pdoc, pno, rects[pick], specs,
-                               st.session_state.size - info["size"], dx, dy)
-        else:
-            ok = replace_one(pdoc, pno, rects[pick], new, st.session_state.size,
-                             fontfile, color, buf, info["oy"], dx, dy)
-    ppage = pdoc[pno]
+            if not whole and new:
+                tail, rects[pick], room = line_rest(page, rects[pick])
+                new += tail
 
-    W, H = ppage.rect.width, ppage.rect.height
-    boxes = [[r.x0 / W, r.y0 / H, r.x1 / W, r.y1 / H] for r in rects]
+            match = st.checkbox("Match original font", value=True)
+            autofit = st.checkbox("Auto-fit size when text changes", value=True)
+            st.caption(f"Original font: {info['font']}")
+
+            if fonts:
+                names = list(fonts)
+                idx = names.index(default_font(info["font"], fonts, info["bold"], info["italic"]))
+                choice = st.selectbox("Font (used when 'Match original font' is off)", names,
+                                      index=idx, key=f"font_{pno}_{find}_{pick}_{whole}")
+                fontfile = fonts[choice]
+
+            if whole:
+                if new:
+                    nl = new.split("\n")
+                    specs = line_specs(doc, page, nl, blines[pick], match, fonts, fontfile)
+                    st.caption("Each line uses its own original font, size and color.")
+                    if len(nl) > len(blines[pick]):
+                        st.caption(f"You have {len(nl) - len(blines[pick])} more line(s) than the original. "
+                                   "They are placed below and may overlap other text.")
+            elif match and new:
+                buf = embedded_font(doc, page, info["font"], new)
+                st.caption("Using the PDF's own font." if buf else
+                           "Original font can't type these letters. Using the closest lookalike.")
+
+            if autofit and new:
+                fk = (key, new, fontfile, match)
+                if st.session_state.get("fitkey") != fk:
+                    st.session_state.fitkey = fk
+                    if whole:
+                        st.session_state.size = fit_lines(specs, info["size"], info["size"],
+                                                          rects[pick].x1)
+                    else:
+                        st.session_state.size = fit_size(new, info["size"], room,
+                                                         buf, fontfile)
+
+        dx = st.session_state.dx
+        dy = st.session_state.dy
+
+        pdoc = pymupdf.open(stream=st.session_state.pdf, filetype="pdf")
+        ok = True
+        if rects and new:
+            if whole:
+                ok = replace_lines(pdoc, pno, rects[pick], specs,
+                                   st.session_state.size - info["size"], dx, dy)
+            else:
+                ok = replace_one(pdoc, pno, rects[pick], new, st.session_state.size,
+                                 fontfile, color, buf, info["oy"], dx, dy)
+        ppage = pdoc[pno]
+
+        W, H = ppage.rect.width, ppage.rect.height
+        boxes = [[r.x0 / W, r.y0 / H, r.x1 / W, r.y1 / H] for r in rects]
 
 
-    png = ppage.get_pixmap(dpi=110).tobytes("png")
+        png = ppage.get_pixmap(dpi=110).tobytes("png")
 
 
-    edit = None
-    if rects and new:
-        r = rects[pick]
-        if whole:
-            d = st.session_state.size - info["size"]
-            x0s, x1s, y0s, y1s = [], [], [], []
-            for s in specs:
-                if not s["text"].strip():
-                    continue
-                sz = max(4, s["size"] + d)
-                x0s.append(s["x"] + dx)
-                x1s.append(s["x"] + dx + text_width(s["text"], sz, s["buf"], s["fontfile"]))
-                y0s.append(s["y"] + dy - sz)
-                y1s.append(s["y"] + dy + sz * 0.3)
-            if x0s:
-                edit = [min(x0s) / W, min(y0s) / H, max(x1s) / W, max(y1s) / H]
-        else:
-            sz = st.session_state.size
-            w = text_width(new, sz, buf, fontfile)
-            edit = [(r.x0 + dx) / W, (info["oy"] + dy - sz) / H,
-                    (r.x0 + dx + w) / W, (info["oy"] + dy + sz * 0.3) / H]
+        edit = None
+        if rects and new:
+            r = rects[pick]
+            if whole:
+                d = st.session_state.size - info["size"]
+                x0s, x1s, y0s, y1s = [], [], [], []
+                for s in specs:
+                    if not s["text"].strip():
+                        continue
+                    sz = max(4, s["size"] + d)
+                    x0s.append(s["x"] + dx)
+                    x1s.append(s["x"] + dx + text_width(s["text"], sz, s["buf"], s["fontfile"]))
+                    y0s.append(s["y"] + dy - sz)
+                    y1s.append(s["y"] + dy + sz * 0.3)
+                if x0s:
+                    edit = [min(x0s) / W, min(y0s) / H, max(x1s) / W, max(y1s) / H]
+            else:
+                sz = st.session_state.size
+                w = text_width(new, sz, buf, fontfile)
+                edit = [(r.x0 + dx) / W, (info["oy"] + dy - sz) / H,
+                        (r.x0 + dx + w) / W, (info["oy"] + dy + sz * 0.3) / H]
 
-    click = preview(img=base64.b64encode(png).decode(), boxes=boxes, pick=pick,
-                    size=float(st.session_state.size), edit=edit, key="pv", default=None)
-    if click and click.get("id") != st.session_state.get("last_click"):
-        st.session_state.last_click = click["id"]
-        st.session_state.size = max(4.0, min(72.0, st.session_state.size + float(click.get("delta", 0))))
-        st.session_state.dx += float(click.get("mx", 0)) * W
-        st.session_state.dy += float(click.get("my", 0)) * H
-        st.rerun()
+        click = preview(img=base64.b64encode(png).decode(), boxes=boxes, pick=pick,
+                        size=float(st.session_state.size), edit=edit, key="pv", default=None)
+        if click and click.get("id") != st.session_state.get("last_click"):
+            st.session_state.last_click = click["id"]
+            st.session_state.size = max(4.0, min(72.0, st.session_state.size + float(click.get("delta", 0))))
+            st.session_state.dx += float(click.get("mx", 0)) * W
+            st.session_state.dy += float(click.get("my", 0)) * H
+            st.rerun()
 
    
 
-    if not ok:
-        st.warning("Text runs off the page at this size. Pinch the blue box smaller.")
+        if not ok:
+            st.warning("Text runs off the page at this size. Pinch the blue box smaller.")
 
-    can_enter = bool(rects and new and ok)
+        can_enter = bool(rects and new and ok)
 
-    with action_bar:
-        c1, c2, c3 = st.columns([1, 1, 3])
+        with action_bar:
+            c1, c2, c3 = st.columns([1, 1, 3])
 
-        enter_clicked = c1.button(
-            "✓ Enter",
-            type="primary",
-            disabled=not can_enter,
-            key="enter_btn"
-        )
-
-        undo_clicked = c2.button(
-            "↶ Undo",
-            disabled=not st.session_state.history,
-            key="undo_btn"
-        )
-
-    
-    if undo_clicked and st.session_state.history:
-        st.session_state.pdf = st.session_state.history.pop()
-        if st.session_state.log:
-            st.session_state.log.pop()
-        st.session_state.n += 1
-        st.session_state.key = None
-        st.session_state.fitkey = None
-        st.rerun()
-
-    # Apply PDF edit
-    if enter_clicked and can_enter:
-        reservation = None
-        committed_doc = None
-
-        try:
-            # Start from the latest saved PDF.
-            committed_doc = pymupdf.open(
-                stream=st.session_state.pdf,
-                filetype="pdf"
+            enter_clicked = c1.button(
+                "✓ Enter",
+                type="primary",
+                disabled=not can_enter,
+                key="enter_btn"
             )
 
-            # Apply the requested edit.
-            if whole:
-                edit_ok = replace_lines(
-                    committed_doc,
-                    pno,
-                    rects[pick],
-                    specs,
-                    st.session_state.size - info["size"],
-                    dx,
-                    dy
-                )
-            else:
-                edit_ok = replace_one(
-                    committed_doc,
-                    pno,
-                    rects[pick],
-                    new,
-                    st.session_state.size,
-                    fontfile,
-                    color,
-                    buf,
-                    info["oy"],
-                    dx,
-                    dy
-                )
+            undo_clicked = c2.button(
+                "↶ Undo",
+                disabled=not st.session_state.history,
+                key="undo_btn"
+            )
 
-            if not edit_ok:
-                st.error("The edit could not be applied. No credit was used.")
+    
+        if undo_clicked and st.session_state.history:
+            st.session_state.pdf = st.session_state.history.pop()
+            if st.session_state.log:
+                st.session_state.log.pop()
+            st.session_state.n += 1
+            st.session_state.key = None
+            st.session_state.fitkey = None
+            st.rerun()
 
-            else:
-                updated_pdf = committed_doc.tobytes(
-                    garbage=3,
-                    deflate=True
+        # Apply PDF edit
+        if enter_clicked and can_enter:
+            reservation = None
+            committed_doc = None
+
+            try:
+                # Start from the latest saved PDF.
+                committed_doc = pymupdf.open(
+                    stream=st.session_state.pdf,
+                    filetype="pdf"
                 )
 
-                reservation = reserve_usage(
-                    db, email, "pdf_edit", premium
-                )
-
-                if not reservation["allowed"]:
-                    # scroll_to_limit
-                    import time
-                    import streamlit.components.v1 as scroll_js
-                    scroll_js.html(f"""<script>
-                    // {time.time()}
-                    setTimeout(() => {{
-                      const spot = window.frameElement;
-                      spot.style.scrollMarginTop = '70px';
-                      spot.scrollIntoView({{behavior: 'smooth', block: 'start'}});
-                    }}, 600);
-                    </script>""", height=1)
-                    st.error(
-                        "You've reached your daily limit of 10 PDF edits."
+                # Apply the requested edit.
+                if whole:
+                    edit_ok = replace_lines(
+                        committed_doc,
+                        pno,
+                        rects[pick],
+                        specs,
+                        st.session_state.size - info["size"],
+                        dx,
+                        dy
+                    )
+                else:
+                    edit_ok = replace_one(
+                        committed_doc,
+                        pno,
+                        rects[pick],
+                        new,
+                        st.session_state.size,
+                        fontfile,
+                        color,
+                        buf,
+                        info["oy"],
+                        dx,
+                        dy
                     )
 
-                    st.info(
-                        "Upgrade to Premium for ₹69/month "
-                        "and get unlimited PDF editing."
-                    )
-
-                    with st.expander("Upgrade to Premium – ₹69/month", expanded=True):
-                        render_premium_benefits()
-                        paywall(db, email)
+                if not edit_ok:
+                    st.error("The edit could not be applied. No credit was used.")
 
                 else:
-                    st.session_state.history.append(
-                        st.session_state.pdf
+                    updated_pdf = committed_doc.tobytes(
+                        garbage=3,
+                        deflate=True
                     )
 
-                    st.session_state.pdf = updated_pdf
-
-                    st.session_state.log.append(
-                        f"{find[:30]} → {new.splitlines()[0][:30]}"
+                    reservation = reserve_usage(
+                        db, email, "pdf_edit", premium
                     )
 
+                    if not reservation["allowed"]:
+                        # scroll_to_limit
+                        import time
+                        import streamlit.components.v1 as scroll_js
+                        scroll_js.html(f"""<script>
+                        // {time.time()}
+                        setTimeout(() => {{
+                          const spot = window.frameElement;
+                          spot.style.scrollMarginTop = '70px';
+                          spot.scrollIntoView({{behavior: 'smooth', block: 'start'}});
+                        }}, 600);
+                        </script>""", height=1)
+                        st.error(
+                            "You've reached your daily limit of 10 PDF edits."
+                        )
+
+                        st.info(
+                            "Upgrade to Premium for ₹69/month "
+                            "and get unlimited PDF editing."
+                        )
+
+                        with st.expander("Upgrade to Premium – ₹69/month", expanded=True):
+                            render_premium_benefits()
+                            paywall(db, email)
+
+                    else:
+                        st.session_state.history.append(
+                            st.session_state.pdf
+                        )
+
+                        st.session_state.pdf = updated_pdf
+
+                        st.session_state.log.append(
+                            f"{find[:30]} → {new.splitlines()[0][:30]}"
+                        )
+
+                        finish_usage(
+                            db, email, reservation["id"], True
+                        )
+
+                        st.session_state.n += 1
+                        st.session_state.key = None
+                        st.session_state.flash = "Edit applied successfully."
+
+                        st.rerun()
+
+            except Exception:
+                if reservation and reservation["id"]:
                     finish_usage(
-                        db, email, reservation["id"], True
+                        db, email, reservation["id"], False
                     )
+                raise
 
-                    st.session_state.n += 1
-                    st.session_state.key = None
-                    st.session_state.flash = "Edit applied successfully."
+            finally:
+                if committed_doc:
+                    committed_doc.close()
 
-                    st.rerun()
-
-        except Exception:
-            if reservation and reservation["id"]:
-                finish_usage(
-                    db, email, reservation["id"], False
-                )
-            raise
-
-        finally:
-            if committed_doc:
-                committed_doc.close()
-
-    if st.session_state.log:
-        st.subheader(f"Applied edits ({len(st.session_state.log)})")
-        for i, c in enumerate(st.session_state.log, 1):
-            st.write(f"{i}. {c}")
-        out = pymupdf.open(stream=st.session_state.pdf, filetype="pdf")
-        for pg in out:
-            pg.insert_text((20, pg.rect.height - 12), "Edited with ClausLens",
-                           fontsize=8, color=(0.4, 0.4, 0.4))
-        st.download_button("Download edited PDF", out.tobytes(),
-                           f"{Path(f.name).stem}_edited.pdf", mime="application/pdf")
+        if st.session_state.log:
+            st.subheader(f"Applied edits ({len(st.session_state.log)})")
+            for i, c in enumerate(st.session_state.log, 1):
+                st.write(f"{i}. {c}")
+            out = pymupdf.open(stream=st.session_state.pdf, filetype="pdf")
+            for pg in out:
+                pg.insert_text((20, pg.rect.height - 12), "Edited with ClausLens",
+                               fontsize=8, color=(0.4, 0.4, 0.4))
+            st.download_button("Download edited PDF", out.tobytes(),
+                               f"{Path(f.name).stem}_edited.pdf", mime="application/pdf")

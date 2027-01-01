@@ -66,32 +66,7 @@ def default_font(orig, fonts, bold, italic):
             return cand
     return list(fonts)[0]
 
-def full_number(page, rect):
-    for b in page.get_text("rawdict")["blocks"]:
-        for l in b.get("lines", []):
-            ch = [c for s in l["spans"] for c in s["chars"]]
-            hit = [i for i, c in enumerate(ch)
-                   if pymupdf.Point((c["bbox"][0]+c["bbox"][2])/2,
-                                    (c["bbox"][1]+c["bbox"][3])/2) in rect]
-            if not hit:
-                continue
-            i, j = hit[0], hit[-1]
 
-            def digit(k):
-                return 0 <= k < len(ch) and ch[k]["c"].isdigit()
-
-            while digit(i) and (digit(i-1) or (i > 0 and ch[i-1]["c"] in ",." and digit(i-2))):
-                i -= 1
-            while digit(j) and (digit(j+1) or (j+1 < len(ch) and ch[j+1]["c"] in ",." and digit(j+2))):
-                j += 1
-            return pymupdf.Rect(min(rect.x0, ch[i]["bbox"][0]), rect.y0,
-                                max(rect.x1, ch[j]["bbox"][2]), rect.y1)
-    return rect
-
-
-def erase_strip(rect):
-    mid, h = (rect.y0 + rect.y1) / 2, rect.height
-    return pymupdf.Rect(rect.x0 + 0.5, mid - h*0.1, rect.x1 - 0.5, mid + h*0.1)
 def span_info(page, rect):
     for b in page.get_text("dict")["blocks"]:
         for l in b.get("lines", []):
@@ -138,6 +113,13 @@ def embedded_font(doc, page, orig, text):
     if not o or o == "unknown":
         return None
     for t in page.get_fonts():
+            used = {c["c"]
+            for b in page.get_text("rawdict")["blocks"]
+            for l in b.get("lines", [])
+            for s in l["spans"] if s["font"] == orig
+            for c in s["chars"]}
+    if any(c not in used for c in text if not c.isspace()):
+        return None
         xref, ext, base = t[0], t[1], t[3]
         if o in base.lower() and ext in ("ttf", "otf"):
             try:
@@ -207,7 +189,7 @@ def fit_size(new, start, rect, buf, fontfile):
 
 def replace_one(doc, pno, rect, new, size, fontfile, color, buf, oy, dx=0.0, dy=0.0):
     page = doc[pno]
-    page.add_redact_annot(erase_strip(rect), fill=False)
+    page.add_redact_annot(rect, fill=False)
     page.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_NONE, graphics=pymupdf.PDF_REDACT_LINE_ART_NONE)
     kw = font_kw(page, buf, fontfile)
     page.insert_text((rect.x0 + dx, oy + dy), new, fontsize=size, color=color, **kw)
@@ -266,7 +248,6 @@ def nudge(a, b):
     st.session_state.dy += b
 
 
-st.title("PDF Editor")
 fonts = load_fonts()
 if not fonts:
     st.warning("No fonts found in the fonts/ folder. Using Helvetica only.")
@@ -329,7 +310,7 @@ if f:
             rects = [r for r, _ in found]
             blines = [l for _, l in found]
         else:
-            rects = [full_number(page, r) for r in page.search_for(find)]
+            rects = page.search_for(find)
 
     pick = 0
     fontfile = None
@@ -358,8 +339,9 @@ if f:
         info = st.session_state.info
         color = info["color"]
 
-        if not whole:
-            room = rects[pick]
+        if not whole and new:
+            tail, rects[pick], room = line_rest(page, rects[pick])
+            new += tail
 
         match = st.checkbox("Match original font", value=True)
         autofit = st.checkbox("Auto-fit size when text changes", value=True)
@@ -443,7 +425,7 @@ if f:
                     size=float(st.session_state.size), edit=edit, key="pv", default=None)
     if click and click.get("id") != st.session_state.get("last_click"):
         st.session_state.last_click = click["id"]
-        st.session_state.size = max(4.0, min(72.0, float(click["size"])))
+        st.session_state.size = max(4.0, min(72.0, st.session_state.size + float(click.get("delta", 0))))
         st.session_state.dx += float(click.get("mx", 0)) * W
         st.session_state.dy += float(click.get("my", 0)) * H
         st.rerun()
@@ -472,6 +454,15 @@ if f:
         )
 
     
+    if undo_clicked and st.session_state.history:
+        st.session_state.pdf = st.session_state.history.pop()
+        if st.session_state.log:
+            st.session_state.log.pop()
+        st.session_state.n += 1
+        st.session_state.key = None
+        st.session_state.fitkey = None
+        st.rerun()
+
     # Apply PDF edit
     if enter_clicked and can_enter:
         reservation = None
@@ -579,3 +570,14 @@ if f:
         finally:
             if committed_doc:
                 committed_doc.close()
+
+    if st.session_state.log:
+        st.subheader(f"Applied edits ({len(st.session_state.log)})")
+        for i, c in enumerate(st.session_state.log, 1):
+            st.write(f"{i}. {c}")
+        out = pymupdf.open(stream=st.session_state.pdf, filetype="pdf")
+        for pg in out:
+            pg.insert_text((20, pg.rect.height - 12), "Edited with ClausLens",
+                           fontsize=8, color=(0.4, 0.4, 0.4))
+        st.download_button("Download edited PDF", out.tobytes(),
+                           f"{Path(f.name).stem}_edited.pdf", mime="application/pdf")
