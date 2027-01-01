@@ -1384,7 +1384,7 @@ if uploaded:
         pdf_buf = io.BytesIO()
         final_img.save(pdf_buf, format="PDF", resolution=final_img.width / 8.27)
         st.download_button(
-            "Download form with answers (print)",
+            "Download auto-filled PDF (print)",
             data=pdf_buf.getvalue(),
             file_name="form_with_answers.pdf",
             mime="application/pdf",
