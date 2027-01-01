@@ -1,92 +1,88 @@
-import hashlib
+import base64
 import io
 
-import streamlit as st
-from PIL import Image, ImageDraw, ImageFont
-from streamlit_image_coordinates import streamlit_image_coordinates
+import streamlit.components.v1 as components
+from PIL import Image
+
+HTML = """
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+body{margin:0;font-family:sans-serif}
+button{padding:10px 14px;margin:0 6px 8px 0;font-size:15px}
+#wrap{position:relative;display:inline-block;max-width:100%}
+canvas{display:block;max-width:100%;max-height:700px}
+#box{position:absolute;display:none;transform:translateY(-50%);border:0;outline:0;
+     padding:0;margin:0;background:transparent;color:#000;caret-color:#007bff;font-family:sans-serif}
+#dl{float:right;background:#007bff;color:#fff;border:0;border-radius:24px;padding:10px 24px}
+</style>
+<button id="undo">Undo</button><button id="minus">A-</button><button id="plus">A+</button><button id="dl">Export</button>
+<br>
+<div id="wrap"><canvas id="c"></canvas><input id="box" enterkeyhint="done"></div>
+<script>
+const c=document.getElementById("c"), g=c.getContext("2d"), box=document.getElementById("box");
+const img=new Image(); let items=[], cur=null, last=null, scale=1;
+const size=()=>Math.round(c.width/32*scale);
+const font=t=>t.s+"px sans-serif";
+function draw(){
+  g.drawImage(img,0,0); g.fillStyle="#000"; g.textBaseline="middle";
+  items.forEach(t=>{ if(t!==cur){ g.font=font(t); g.fillText(t.text,t.x,t.y); } });
+}
+function done(){
+  if(!cur) return;
+  cur.text=box.value;
+  if(!cur.text) items=items.filter(t=>t!==cur);
+  cur=null; box.style.display="none"; draw();
+}
+c.onclick=e=>{
+  done();
+  const r=c.getBoundingClientRect(), k=c.width/r.width;
+  const x=(e.clientX-r.left)*k, y=(e.clientY-r.top)*k;
+  cur=items.find(t=>{ g.font=font(t);
+    return x>=t.x && x<=t.x+g.measureText(t.text).width && Math.abs(y-t.y)<t.s; });
+  if(!cur){ cur={x:x,y:y,text:"",s:size()}; items.push(cur); }
+  edit(); draw(); box.focus();
+};
+function edit(){
+  const r=c.getBoundingClientRect(), k=c.width/r.width;
+  last=cur; box.value=cur.text; box.style.display="block";
+  box.style.left=cur.x/k+"px"; box.style.top=cur.y/k+"px";
+  box.style.width=Math.max(20,r.width-cur.x/k)+"px";
+  box.style.fontSize=cur.s/k+"px";
+}
+function resize(f){
+  scale*=f;
+  if(last && items.includes(last)){ last.s*=f; if(cur===last){ box.style.fontSize=last.s*c.clientWidth/c.width+"px"; } }
+  draw();
+}
+for(const [id,f] of [["plus",1.15],["minus",1/1.15]]){
+  const b=document.getElementById(id);
+  b.onpointerdown=e=>e.preventDefault();  // keeps the keyboard open
+  b.onclick=()=>resize(f);
+}
+box.onblur=done;
+box.onkeydown=e=>{ if(e.key==="Enter") box.blur(); };
+document.getElementById("undo").onclick=()=>{ done(); items.pop(); draw(); };
+document.getElementById("dl").onclick=()=>{
+  done();
+  c.toBlob(b=>{ const a=document.createElement("a"); a.href=URL.createObjectURL(b);
+    a.download="filled_form.png"; document.body.appendChild(a); a.click(); a.remove(); });
+};
+img.onload=()=>{ c.width=img.width; c.height=img.height; draw(); };
+img.src="data:image/png;base64,__IMG__";
+</script>
+"""
 
 
-def _font(text, size):
-    if any("\u0C00" <= c <= "\u0C7F" for c in text):
-        path = "fonts/NotoSansTelugu-Regular.ttf"
-    else:
-        path = "fonts/NotoSansDevanagari-Regular.ttf"  # Hindi + English
-    try:
-        return ImageFont.truetype(path, size)
-    except OSError:
-        st.warning(f"Font missing: {path} (Telugu/Hindi will not show)")
-        return ImageFont.load_default(size=size)
-
-
-def _render(base):
-    canvas = base.copy()
-    draw = ImageDraw.Draw(canvas)
-    for x, y, text, size in st.session_state.tap_items:
-        draw.text((x, y), text, font=_font(text, size), fill="black", anchor="lm")
-    return canvas
-
-
-def _png(img):
-    buf = io.BytesIO()
-    img.save(buf, format="PNG")
-    return buf.getvalue()
-
-
-@st.dialog("Tap an empty space to fill it", width="large", on_dismiss="rerun")
-def _big_view(base):
-    state = st.session_state
-    zoom = st.radio("Zoom", [1, 2, 3], horizontal=True, format_func=lambda z: f"{z}x")
-    w, h = base.width // zoom, base.height // zoom
-    left = top = 0
-    if zoom > 1:
-        left = int((base.width - w) * st.slider("Move left / right", 0, 100, 0) / 100)
-        top = int((base.height - h) * st.slider("Move up / down", 0, 100, 0) / 100)
-
-    # Text box sits above the form so the phone keyboard doesn't hide it
-    with st.form("tap_add", clear_on_submit=True):
-        text = st.text_input("Text")
-        size = st.slider("Text size", 10, 80, max(12, min(80, base.width // 60)))
-        add = st.form_submit_button("Add")
-    if add and text:
-        if state.tap_point:
-            state.tap_items.append((*state.tap_point, text, size))
-            state.tap_point = None
-            st.rerun(scope="fragment")
-        st.warning("Tap on the form first.")
-
-    view = _render(base)
-    if state.tap_point:  # red dot shows where the text will go
-        x, y = state.tap_point
-        r = max(4, base.width // 150)
-        ImageDraw.Draw(view).ellipse((x - r, y - r, x + r, y + r), fill="red")
-    view = view.crop((left, top, left + w, top + h))
-
-    click = streamlit_image_coordinates(view, key=f"tap_{zoom}_{left}_{top}", width="stretch")
-    if click and click.get("unix_time") != state.tap_seen:
-        state.tap_seen = click.get("unix_time")
-        state.tap_point = (
-            left + int(click["x"] * w / click["width"]),
-            top + int(click["y"] * h / click["height"]),
-        )
-        st.rerun(scope="fragment")
-
-    if state.tap_items and st.button("Undo last"):
-        state.tap_items.pop()
-        st.rerun(scope="fragment")
-    st.download_button("Download PNG", _png(_render(base)), "filled_form.png",
-                       "image/png", key="dl_big")
-
-
-def tap_to_fill(filled_img: Image.Image):
-    """Preview the filled form, edit it in a big view, download as PNG."""
+def tap_to_fill(filled_img):
+    """Tap on the form, type, download PNG. All editing happens in the browser."""
+    if isinstance(filled_img, (bytes, bytearray)):
+        filled_img = Image.open(io.BytesIO(filled_img))
+    elif not isinstance(filled_img, Image.Image):
+        filled_img = Image.fromarray(filled_img)
     base = filled_img.convert("RGB")
-    form_id = hashlib.md5(base.tobytes()).hexdigest()
-    if st.session_state.get("tap_form") != form_id:
-        st.session_state.update(tap_form=form_id, tap_items=[], tap_point=None, tap_seen=None)
 
-    st.subheader("Preview")
-    final = _render(base)
-    st.image(final, width="stretch")
-    if st.button("🔍 Open big view to fill empty boxes"):
-        _big_view(base)
-    st.download_button("Download PNG", _png(final), "filled_form.png", "image/png", key="dl_main")
+    buf = io.BytesIO()
+    base.save(buf, format="PNG")
+    data = base64.b64encode(buf.getvalue()).decode()
+    components.html(HTML.replace("__IMG__", data), height=770, scrolling=True)
+    return base  # the app's PDF button keeps working (auto-filled answers only)
