@@ -1376,15 +1376,16 @@ if uploaded:
             USER,
         )
 
-        st.image(
-            preview,
-            caption="Preview: answers on your form",
-            use_container_width=True,
-        )
+        import io
+        from tap_fill import tap_to_fill
 
+        final_img = tap_to_fill(preview)
+
+        pdf_buf = io.BytesIO()
+        final_img.save(pdf_buf, format="PDF", resolution=final_img.width / 8.27)
         st.download_button(
             "Download form with answers (print)",
-            data=pdf_bytes,
+            data=pdf_buf.getvalue(),
             file_name="form_with_answers.pdf",
             mime="application/pdf",
             key="ov",
