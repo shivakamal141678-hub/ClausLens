@@ -3,7 +3,12 @@ import streamlit.components.v1 as components
 from PIL import Image
 
 HTML = """
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Kalam&family=Caveat&family=Courier+Prime&family=Roboto+Slab&family=Mandali&family=Ramabhadra&display=swap">
 <style>
+#f{position:relative;margin-bottom:8px}
+#fb,#fm div{padding:10px 16px;font-size:18px;background:#fff;color:#000;cursor:pointer}
+#fb{border:1px solid #ccc;border-radius:12px}
+#fm{display:none;position:absolute;z-index:2;border:1px solid #ccc;min-width:220px}
 body{margin:0;font-family:sans-serif}
 #w{position:relative;display:inline-block;max-width:100%}
 canvas{display:block;max-width:100%;max-height:700px;touch-action:manipulation}
@@ -11,19 +16,35 @@ canvas{display:block;max-width:100%;max-height:700px;touch-action:manipulation}
  background:transparent;color:#000;caret-color:#007bff;font-family:sans-serif}
 #dl{margin-top:8px;width:100%;padding:12px;border:0;border-radius:24px;background:#007bff;color:#fff;font-size:16px}
 </style>
+<div id="f"><button id="fb">Font: Normal ▾</button><div id="fm"></div></div>
 <div id="w"><canvas id="c"></canvas><input id="box" enterkeyhint="done" autocomplete="off"></div>
 <button id="dl">Export</button>
 <script>
 const c=document.getElementById("c"),g=c.getContext("2d"),box=document.getElementById("box");
-const img=new Image();let items=[],cur=null;
+const img=new Image();let items=[],cur=null,font="sans-serif";
+const fonts={"Normal":"sans-serif","Handwriting":"Kalam","Cursive":"Caveat","Typewriter":"Courier Prime",
+ "Formal":"Roboto Slab","తెలుగు Mandali":"Mandali","తెలుగు Bold":"Ramabhadra"};
+const fb=document.getElementById("fb"),fm=document.getElementById("fm");
+const css=(px,f)=>px+'px "'+f+'",sans-serif';
+const plain=(px,f)=>f==="sans-serif"?px+"px sans-serif":css(px,f);
+fb.onmousedown=fm.onmousedown=e=>e.preventDefault();
+fb.onclick=()=>fm.style.display=fm.style.display==="block"?"none":"block";
+for(const [name,f] of Object.entries(fonts)){
+ const d=document.createElement("div");d.textContent=name+"  Abc 123";d.style.fontFamily=f;fm.appendChild(d);
+ d.onclick=()=>{
+  font=f;fm.style.display="none";fb.textContent="Font: "+name+" ▾";
+  if(cur){cur.f=f;box.style.fontFamily=f}
+  document.fonts.load(css(20,f),cur?box.value||"A":"A").then(draw);
+ };
+}
 function draw(){
  g.drawImage(img,0,0);g.textBaseline="middle";g.fillStyle="#000";
- g.font=Math.round(c.width/40)+"px sans-serif";
- items.forEach(t=>{if(t!==cur)g.fillText(t.text,t.x,t.y)});
+ items.forEach(t=>{if(t!==cur){g.font=plain(Math.round(c.width/40),t.f);g.fillText(t.text,t.x,t.y)}});
 }
 function done(){
  if(!cur)return;
  cur.text=box.value;
+ if(cur.text)document.fonts.load(css(20,cur.f),cur.text).then(draw);
  if(!cur.text)items=items.filter(t=>t!==cur);
  cur=null;box.style.display="none";draw();
 }
@@ -32,8 +53,8 @@ c.onclick=e=>{
  const r=c.getBoundingClientRect(),k=c.width/r.width,s=c.width/40;
  const x=(e.clientX-r.left)*k,y=(e.clientY-r.top)*k;
  cur=items.find(t=>x>=t.x&&x<=t.x+g.measureText(t.text).width&&Math.abs(y-t.y)<s);
- if(!cur){cur={x:x,y:y,text:""};items.push(cur)}
- box.value=cur.text;
+ if(!cur){cur={x:x,y:y,text:"",f:font};items.push(cur)}
+ box.value=cur.text;box.style.fontFamily=cur.f;
  Object.assign(box.style,{display:"block",left:cur.x/k+"px",top:cur.y/k+"px",
   width:Math.max(20,r.width-cur.x/k)+"px",fontSize:s/k+"px"});
  draw();box.focus();
@@ -60,5 +81,5 @@ def tap_to_fill(filled_img):
     buf = io.BytesIO()
     base.save(buf, format="PNG")
     data = base64.b64encode(buf.getvalue()).decode()
-    components.html(HTML.replace("__IMG__", data), height=770, scrolling=True)
+    components.html(HTML.replace("__IMG__", data), height=830, scrolling=True)
     return base
