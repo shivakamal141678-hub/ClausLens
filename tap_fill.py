@@ -17,7 +17,7 @@ canvas{display:block;max-width:100%;max-height:700px;touch-action:manipulation}
 </style>
 <div id="f"><button id="fb">Font: Normal ▾</button><div id="fm"></div></div>
 <div id="w"><canvas id="c"></canvas><textarea id="box" enterkeyhint="enter" autocomplete="off"></textarea></div>
-<button id="dl">Export</button><button id="clr">Clear all (version 4)</button>
+<button id="dl">Export</button><button id="clr">Clear all</button>
 <script>
 const c=document.getElementById("c"),g=c.getContext("2d"),box=document.getElementById("box");
 const fb=document.getElementById("fb"),fm=document.getElementById("fm");
