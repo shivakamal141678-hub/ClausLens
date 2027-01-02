@@ -6,6 +6,7 @@ import hashlib
 from pathlib import Path
 from billing import paywall
 from plan_ui import render_premium_benefits
+from limit_popup import go_to_premium
 
 import pymupdf
 import streamlit as st
@@ -34,10 +35,24 @@ remaining = remaining_usage(
     db, email, "pdf_edit", premium
 )
 
+if not premium:
+    if st.sidebar.button(
+        "Buy Premium – ₹79/month",
+        type="primary",
+        width="stretch",
+        key="pdf_buy_premium",
+    ):
+        st.session_state.pdf_show_paywall = True
+
+    if st.session_state.get("pdf_show_paywall"):
+        with st.sidebar:
+            render_premium_benefits()
+            paywall(db, email)
+
 if premium:
     st.caption("Premium · Unlimited PDF edits")
 else:
-    st.caption(f"Free plan · {remaining}/{limit} edits remaining today")
+    st.caption(f"Free plan · {remaining}/{limit} edits remaining this week")
 
 preview = declare(
     "preview_widget", path=str(Path(__file__).parent / "preview_widget"))
@@ -756,17 +771,15 @@ if f:
                         }}, 600);
                         </script>""", height=1)
                         st.error(
-                            "You've reached your daily limit of 10 PDF edits."
+                            "You've reached your weekly limit of 10 PDF edits. Your limit resets on Monday."
                         )
 
                         st.info(
-                            "Upgrade to Premium for ₹69/month "
+                            "Upgrade to Premium for ₹79/month "
                             "and get unlimited PDF editing."
                         )
 
-                        with st.expander("Upgrade to Premium – ₹69/month", expanded=True):
-                            render_premium_benefits()
-                            paywall(db, email)
+                        go_to_premium("pdf_show_paywall", paywall, db, email)
 
                     else:
                         st.session_state.history.append(
