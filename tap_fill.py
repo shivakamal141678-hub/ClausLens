@@ -12,11 +12,12 @@ body{margin:0;font-family:sans-serif}
 #fm{display:none;position:absolute;z-index:2;border:1px solid #ccc;min-width:220px}
 #w{position:relative;display:inline-block;max-width:100%}
 canvas{display:block;max-width:100%;max-height:700px;touch-action:manipulation}
-#box{position:absolute;display:none;width:2px;height:20px;opacity:0;border:0;padding:0;resize:none;pointer-events:none;font-size:16px}
+#box{position:absolute;display:none;transform:translateY(-50%);border:0;outline:0;padding:0;
+ background:transparent;color:#000;caret-color:#007bff}
 #dl{margin-top:8px;width:100%;padding:12px;border:0;border-radius:24px;background:#007bff;color:#fff;font-size:16px}
 </style>
 <div id="f"><button id="fb">Font: Normal ▾</button><div id="fm"></div></div>
-<div id="w"><canvas id="c"></canvas><textarea id="box" enterkeyhint="enter" autocomplete="off"></textarea></div>
+<div id="w"><canvas id="c"></canvas><input id="box" enterkeyhint="enter" autocomplete="off"></div>
 <button id="dl">Export</button>
 <script>
 const c=document.getElementById("c"),g=c.getContext("2d"),box=document.getElementById("box");
@@ -33,116 +34,42 @@ const css=(px,f)=>px+'px "'+f+'",sans-serif';
 const plain=(px,f)=>f==="sans-serif"?px+"px sans-serif":css(px,f);
 const size=t=>t.s||Math.round(c.width/40);
 const load=()=>document.fonts.load(css(20,font),items.map(t=>t.text).join("")+box.value||"A").then(draw);
-let px=null;
-const dark=(x,y)=>{const i=(y*c.width+x)*4;return px[i]*.3+px[i+1]*.59+px[i+2]*.11<170};
-// is there a horizontal line on row y, starting at x?
-function row(x,y){
- const end=Math.min(c.width,x+40);let n=0;
- for(let i=x;i<end;i++)if(dark(i,y))n++;
- return n>=(end-x)*.95;
-}
-function edge(x,y,step){
- for(let r=y;r>0&&r<c.height-1;r+=step)if(row(x,r))return r-step;
- return step<0?0:c.height;
-}
-// first vertical line to the right, as tall as the text
-function border(x,y,h){
- const y0=Math.max(0,Math.round(y-h*.6)),y1=Math.min(c.height,Math.round(y+h*.6));
- const h0=Math.max(0,Math.round(y-h*.5)),h1=Math.min(c.height,Math.round(y+h*.5)),run=[];
- for(let col=x+3;col<c.width-1;col++){
-  // also stop where another box's top or bottom line would cross the text
-  for(let r=h0;r<h1;r++){
-   run[r]=dark(col,r)?(run[r]||0)+1:0;
-   if(run[r]>=30)return col-35;
-  }
-  let n=0;
-  for(let r=y0;r<y1;r++)if(dark(col-1,r)||dark(col,r)||dark(col+1,r))n++;
-  if(n>=(y1-y0)*.95)return col-5;
- }
- return c.width-8;
-}
-const seg=window.Intl&&Intl.Segmenter?new Intl.Segmenter():null;
-const chars=v=>seg?Array.from(seg.segment(v),o=>o.segment):Array.from(v);
-function wrapAt(t,text,s,y0){
- g.font=plain(s,font);
- const out=[],room=()=>{
-  const r=border(Math.round(t.x),y0+out.length*s*1.2,s);
-  return (t.w?Math.min(r,t.x+t.w):r)-t.x;
- };
- let line="",start=0,max=room();
- for(const ch of chars(text)){
-  if(!line||g.measureText(line+ch).width<=max){line+=ch;continue}
-  const cut=line.lastIndexOf(" ");
-  if(ch===" "){out.push({text:line,start});start+=line.length+1;line=""}
-  else if(cut>0){out.push({text:line.slice(0,cut),start});start+=cut+1;line=line.slice(cut+1)+ch}
-  else{out.push({text:line,start});start+=line.length;line=ch}
-  max=room();
- }
- out.push({text:line,start});
- return out;
-}
-// use the room in the box first, then shrink until the text fits
-function layout(t,text){
- const x=Math.round(t.x),y=Math.round(t.y);
- if(t.top===undefined){t.top=edge(x,y,-1);t.bottom=edge(x,y,1)}
- const first=Math.max(7,Math.min(size(t),Math.floor((t.bottom-t.top)*.7)));
- for(let s=first;;s--){
-  const low=t.top+s/2+1,high=t.bottom-s/2-1;
-  let cy=Math.max(low,Math.min(t.y,high)),lines=wrapAt(t,text,s,cy);
-  cy=Math.max(low,Math.min(cy,high-(lines.length-1)*s*1.2));
-  lines=wrapAt(t,text,s,cy);
-  if(cy+(lines.length-1)*s*1.2<=high+1||s<=7){t.fs=s;t.cy=cy;return lines}
- }
+function fit(t){
+ let s=size(t);g.font=plain(s,font);
+ while(t.w&&s>size(t)*0.6&&g.measureText(t.text).width>t.w){s--;g.font=plain(s,font)}
 }
 function draw(){
  g.drawImage(img,0,0);g.textBaseline="middle";g.fillStyle="#000";
- for(const t of items){
-  const lines=layout(t,t===cur?box.value:t.text);
-  g.font=plain(t.fs,font);g.fillStyle="#000";
-  lines.forEach((l,i)=>g.fillText(l.text,t.x,t.cy+i*t.fs*1.2));
-  if(t===cur){
-   const at=box.selectionStart;let i=lines.length-1;
-   while(i>0&&lines[i].start>at)i--;
-   g.fillStyle="#007bff";
-   g.fillRect(t.x+g.measureText(lines[i].text.slice(0,at-lines[i].start)).width,t.cy+i*t.fs*1.2-t.fs/2,2,t.fs);
-  }
- }
+ items.forEach(t=>{if(t!==cur){fit(t);g.fillText(t.text,t.x,t.y,t.w||c.width)}});
 }
 function done(){
  if(!cur)return;
  cur.text=box.value;
  if(!cur.text&&cur.o===undefined)items=items.filter(t=>t!==cur);
- cur=null;box.style.display="none";draw();load();
+ cur=null;box.style.display="none";draw();save();load();
 }
 function edit(){
- const k=c.width/c.getBoundingClientRect().width;
- box.value=cur.text;
- Object.assign(box.style,{display:"block",left:cur.x/k+"px",top:cur.y/k+"px"});
- box.focus({preventScroll:true});draw();
+ const r=c.getBoundingClientRect(),k=c.width/r.width;
+ box.value=cur.text;box.style.fontFamily=font;
+ Object.assign(box.style,{display:"block",left:cur.x/k+"px",top:cur.y/k+"px",
+  width:Math.max(20,r.width-cur.x/k)+"px",fontSize:size(cur)/k+"px"});
+ draw();box.focus();
 }
 c.onclick=e=>{
  done();
- const r=c.getBoundingClientRect(),k=c.width/r.width,s=Math.round(c.width/40);
- const x=Math.round((e.clientX-r.left)*k);let y=Math.round((e.clientY-r.top)*k);
- cur=[...items].reverse().find(t=>{const n=layout(t,t.text).length;
-  return x>=t.x-4&&x<=border(Math.round(t.x),t.cy,t.fs)&&y>=t.cy-t.fs/2&&y<=t.cy+(n-.5)*t.fs*1.2});
- if(!cur){
-  // a tap on or very near a line moves just off it, to the side that was tapped
-  for(let d=0;d<s*.5;d++){
-   if(y+d<c.height&&row(x,y+d)){y=Math.round(y+d-s*.6);break}
-   if(y-d>0&&row(x,y-d)){y=Math.round(y-d+s*.6);break}
-  }
-  cur={x:x,y:y,text:""};items.push(cur);
- }
+ const r=c.getBoundingClientRect(),k=c.width/r.width,s=c.width/40;
+ const x=(e.clientX-r.left)*k,y=(e.clientY-r.top)*k;
+ cur=[...items].reverse().find(t=>{fit(t);
+  return x>=t.x-4&&x<=t.x+(t.w||g.measureText(t.text).width)&&Math.abs(y-t.y)<Math.max(size(t),s*.7)});
+ if(!cur){cur={x:x,y:y,text:""};items.push(cur)}
  edit();
 };
 box.onblur=done;
-box.oninput=()=>{box.value=box.value.replace(/\\n/g," ");draw();load()};
-box.onkeyup=()=>{if(cur)draw()};
+box.oninput=save;
 box.onkeydown=e=>{
  if(e.key!=="Enter")return;
  e.preventDefault();
- const x=cur.x,y=Math.round(cur.cy+(layout(cur,box.value).length-1)*cur.fs*1.2+c.width/40*1.6);
+ const x=cur.x,y=cur.y+c.width/40*1.6;
  done();
  if(y>c.height){box.blur();return}
  cur={x:x,y:y,text:""};items.push(cur);edit();box.scrollIntoView({block:"nearest"});
@@ -163,9 +90,13 @@ document.getElementById("dl").onclick=()=>{
 };
 img.onload=()=>{
  c.width=img.width;c.height=img.height;items=AUTO.map(a=>({...a,o:a.text}));
+ for(const e of get("sessionStorage","__KEY__")||[]){
+  if(e.i===undefined){items.push({x:e.x,y:e.y,text:e.text});continue}
+  const t=items.find(t=>t.i===e.i);
+  if(t&&t.o===e.o)t.text=e.text;
+ }
  const n=get("localStorage","tapfont");
  if(fonts[n]){font=fonts[n];fb.textContent="Font: "+n+" ▾"}
- g.drawImage(img,0,0);px=g.getImageData(0,0,c.width,c.height).data;
  draw();load();
 };
 img.src="data:image/png;base64,__IMG__";
