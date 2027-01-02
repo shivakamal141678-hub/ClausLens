@@ -1,3 +1,4 @@
+
 import base64
 import calendar
 import hashlib
@@ -9,7 +10,6 @@ import time
 import traceback
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
-from font_replace import replace_text
 
 import cv2
 import numpy as np
@@ -18,9 +18,20 @@ from google import genai
 from PIL import Image, ImageOps
 from supabase import create_client
 
+from font_replace import replace_text
 from photo import photo_ui
 from details import bulk_add_ui
 from billing import paywall, admin_panel
+
+from subscription import (
+    is_premium,
+    reserve_usage,
+    finish_usage,
+    remaining_usage,
+)
+
+from plan_ui import render_premium_benefits
+from limit_popup import go_to_premium
 
 
 # ==================================================
@@ -29,15 +40,14 @@ from billing import paywall, admin_panel
 
 IST = ZoneInfo("Asia/Kolkata")
 
-MODEL = "gemini-3.5-flash-lite"
+MODEL = "gemini-3.1-flash-lite"
 
 WEEKLY_CREDITS = 1
 DAILY_ATTEMPTS = 20
 
 USED_MESSAGE = (
-    "You've used your new form detection credit for this week. "
-    "You can still reuse saved forms and your personal profile "
-    "and update the details without limits."
+    "You've used your new form detection credits for this week. "
+    "You can still reuse saved forms within your plan allowance."
 )
 
 
@@ -61,6 +71,7 @@ STANDARD = {
     "occupation": "Occupation",
     "education": "Education",
 }
+
 
 PROFILE_ALIASES = {
     "full_name": [
@@ -240,17 +251,16 @@ def add_months(start, months):
 def period_start():
     today = today_ist()
     return today - timedelta(days=today.weekday())
-    # Temporary testing mode.
-    # Enable subscription checks after payment integration.
-    if not st.secrets.get("REQUIRE_SUBSCRIPTION", False):
-        return True
 
-    paid = account.get("paid_until")
 
-    if not paid:
-        return False
+# ==================================================
+# PREMIUM STATUS AND NEW FORM CREDITS
+# ==================================================
 
-    return date.fromisoformat(paid) >= today_ist()
+form_premium = is_premium(db, DB_USER)
+
+if form_premium:
+    WEEKLY_CREDITS = 10
 
 
 def credits_left():
@@ -291,6 +301,7 @@ def reserve_credit():
 
     return data
 
+
 def release_credit(detection_id):
     (
         db.table("detections")
@@ -301,11 +312,16 @@ def release_credit(detection_id):
         .execute()
     )
 
+
 # ==================================================
 # ADMIN PANEL
 # ==================================================
 
-if DB_USER and DB_USER.lower() == st.secrets.get("ADMIN_EMAIL", "").strip().lower():
+if (
+    DB_USER
+    and DB_USER.lower()
+    == st.secrets.get("ADMIN_EMAIL", "").strip().lower()
+):
     with st.sidebar.expander("Admin"):
         admin_panel(db, today_ist(), add_months)
 
@@ -314,8 +330,20 @@ if DB_USER and DB_USER.lower() == st.secrets.get("ADMIN_EMAIL", "").strip().lowe
 # PAYMENT PANEL
 # ==================================================
 
-with st.sidebar.expander("Upgrade to Premium – ₹69/month"):
-    paywall(db, DB_USER)
+if not form_premium:
+    if st.sidebar.button(
+        "Buy Premium – ₹79/month",
+        type="primary",
+        width="stretch",
+        key="form_buy_premium",
+    ):
+        st.session_state.form_show_paywall = True
+
+    if st.session_state.get("form_show_paywall"):
+        with st.sidebar:
+            render_premium_benefits()
+            paywall(db, DB_USER)
+
 
 
 # ==================================================
@@ -691,10 +719,7 @@ def save_form_answers(answers):
 
     save_profile(profile)
 
-    # Update widget values before the next run
-    # creates the sidebar widgets.
     st.session_state["pending_profile_updates"] = answers
-
     st.session_state["profile_save_success"] = len(answers)
 
 
@@ -733,7 +758,6 @@ def save_custom_detail():
 # APPLY PENDING PROFILE UPDATES
 # ==================================================
 
-# This runs before sidebar widgets are created.
 pending = st.session_state.pop(
     "pending_profile_updates",
     {},
@@ -752,13 +776,48 @@ def ask_gemini(contents):
 
     for attempt in range(4):
         try:
-            return client.models.generate_content(
+            response = client.models.generate_content(
                 model=MODEL,
                 contents=contents,
                 config={
                     "response_mime_type": "application/json",
                 },
             )
+
+            usage = getattr(
+                response,
+                "usage_metadata",
+                None,
+            )
+
+            if usage:
+                print("\n========== CLAUSLENS TOKEN USAGE ==========")
+                print("Tool: Form Filler")
+                print("Model:", MODEL)
+                print(
+                    "Input tokens:",
+                    getattr(usage, "prompt_token_count", 0),
+                )
+                print(
+                    "Output tokens:",
+                    getattr(usage, "candidates_token_count", 0),
+                )
+                print(
+                    "Thought tokens:",
+                    getattr(usage, "thoughts_token_count", 0),
+                )
+                print(
+                    "Total tokens:",
+                    getattr(usage, "total_token_count", 0),
+                )
+                print("===========================================\n")
+
+            else:
+                print(
+                    "Gemini usage metadata was not returned."
+                )
+
+            return response
 
         except Exception as e:
             last_error = e
@@ -769,11 +828,11 @@ def ask_gemini(contents):
             )
 
             if attempt < 3:
-                time.sleep(5 * (attempt + 1))
+                time.sleep(2)
 
     raise RuntimeError(
-        f"Gemini request failed: {last_error}"
-    ) from last_error
+        f"Gemini failed after 4 attempts: {last_error}"
+    )
 
 
 PROMPT = """
@@ -907,7 +966,6 @@ def detect_new_form(img, file_hash, fp):
                 },
             ).execute()
 
-            # Preserve the RPC result for diagnosis.
             print(
                 "finish_detection result:",
                 repr(result.data),
@@ -1027,7 +1085,6 @@ if st.session_state.get("custom_save_error"):
     del st.session_state["custom_save_error"]
 
 
-# Existing modules
 bulk_add_ui(
     profile,
     save_profile,
@@ -1095,13 +1152,6 @@ def show_usage():
             st.info(USED_MESSAGE)
 
 
-from subscription import is_premium
-from plan_ui import render_premium_benefits
-
-form_premium = is_premium(db, DB_USER)
-if form_premium:
-    WEEKLY_CREDITS = 10
-
 show_usage()
 
 
@@ -1150,8 +1200,11 @@ if uploaded:
             )
 
 
+        # ------------------------------------------
+        # SAVED FORM
+        # ------------------------------------------
+
         if row:
-            # Saved form: no Gemini and no credit.
             fields = row.get("fields") or []
 
             if not fields:
@@ -1160,6 +1213,35 @@ if uploaded:
                     "Please treat it as a new form."
                 )
                 st.stop()
+
+            # Enforce the weekly saved-form reuse limit.
+            reuse = reserve_usage(
+                db,
+                DB_USER,
+                "form_reuse",
+                form_premium,
+            )
+
+            if not reuse["allowed"]:
+                st.error(
+                    "You've reached your limit of "
+                    "5 saved-form reuses this week."
+                )
+
+                st.info(
+                    "Upgrade to Premium for ₹79/month "
+                    "for unlimited saved-form reuse."
+                )
+
+                go_to_premium("form_show_paywall", paywall, db, DB_USER)
+                st.stop()
+
+            finish_usage(
+                db,
+                DB_USER,
+                reuse["id"],
+                True,
+            )
 
             img = original
 
@@ -1177,23 +1259,43 @@ if uploaded:
 
             st.session_state["source"] = "saved"
 
-        else:
-            # New form: Gemini detection.
-            
 
+        # ------------------------------------------
+        # NEW FORM
+        # ------------------------------------------
+
+        else:
             if credits_left() == 0:
                 st.warning(USED_MESSAGE)
+
                 if not form_premium:
-                    if st.session_state.get("form_scrolled") != uploaded.file_id:
-                        st.session_state["form_scrolled"] = uploaded.file_id
-                        import time
+                    if (
+                        st.session_state.get("form_scrolled")
+                        != uploaded.file_id
+                    ):
+                        st.session_state["form_scrolled"] = (
+                            uploaded.file_id
+                        )
+
                         import streamlit.components.v1 as form_js
-                        form_js.html(f"""<script>
-                // {time.time()}
-                setTimeout(() => window.frameElement.scrollIntoView({{behavior: "smooth"}}), 600);
-                </script>""", height=1)
-                    render_premium_benefits()
-                    paywall(db, DB_USER)
+
+                        form_js.html(
+                            f"""
+                            <script>
+                            // {time.time()}
+                            setTimeout(
+                                () => window.frameElement.scrollIntoView(
+                                    {{behavior: "smooth"}}
+                                ),
+                                600
+                            );
+                            </script>
+                            """,
+                            height=1,
+                        )
+
+                    go_to_premium("form_show_paywall", paywall, db, DB_USER)
+
                 st.stop()
 
             st.write(
@@ -1221,7 +1323,10 @@ if uploaded:
             )
 
 
-        # Fill from saved profile.
+        # ------------------------------------------
+        # FILL FROM SAVED PROFILE
+        # ------------------------------------------
+
         for i, field in enumerate(fields):
             field["value"] = match_saved_value(
                 field["field_en"],
@@ -1237,6 +1342,12 @@ if uploaded:
         st.session_state["form_img"] = img
         st.session_state["file"] = pre
 
+        # Reset prepared-download state for a new upload.
+        st.session_state.pop(
+            "form_edit_ready_signature",
+            None,
+        )
+
 
     img = st.session_state["form_img"]
 
@@ -1247,11 +1358,11 @@ if uploaded:
 
     if st.session_state.get("source") == "saved":
         st.success(
-            "Saved form recognised. No credit used."
+            "Saved form recognised."
         )
 
         if (
-            credits_left() > 0
+            (form_premium or credits_left() > 0)
             and st.button(
                 "Wrong form? Treat it as new"
             )
@@ -1369,10 +1480,14 @@ if uploaded:
             USER,
         )
 
-        import io
         from tap_fill import tap_to_fill
 
-        tap_to_fill(img, st.session_state["fields"], vals, USER)
+        tap_to_fill(
+            img,
+            st.session_state["fields"],
+            vals,
+            USER,
+        )
 
     except Exception as e:
         st.error(
@@ -1381,7 +1496,7 @@ if uploaded:
 
 
     # ==============================================
-    # PNG DOWNLOAD
+    # PNG DOWNLOAD AND SAVED-FORM EDIT LIMIT
     # ==============================================
 
     if preview is not None:
@@ -1392,13 +1507,111 @@ if uploaded:
             format="PNG",
         )
 
-        st.download_button(
-            "Download as image (PNG)",
-            data=png.getvalue(),
-            file_name="form_with_answers.png",
-            mime="image/png",
-            key="ovpng",
+        png_data = png.getvalue()
+
+        is_saved_form = (
+            st.session_state.get("source") == "saved"
         )
+
+        # New forms and Premium users have unlimited edits.
+        if not is_saved_form or form_premium:
+            st.download_button(
+                "Download as image (PNG)",
+                data=png_data,
+                file_name="form_with_answers.png",
+                mime="image/png",
+                key="ovpng",
+            )
+
+        else:
+            # Generate a unique signature for this output.
+            edit_signature = hashlib.sha256(
+                (
+                    pre
+                    + json.dumps(
+                        vals,
+                        ensure_ascii=False,
+                    )
+                ).encode("utf-8")
+            ).hexdigest()
+
+            ready_signature = st.session_state.get(
+                "form_edit_ready_signature"
+            )
+
+            # If answers changed, the previous preparation
+            # is no longer valid.
+            if ready_signature != edit_signature:
+                st.session_state[
+                    "form_edit_ready_signature"
+                ] = None
+
+                ready_signature = None
+
+            remaining = remaining_usage(
+                db,
+                DB_USER,
+                "form_edit",
+                False,
+            )
+
+            st.caption(
+                f"Saved-form edits remaining this week: "
+                f"{remaining}/10"
+            )
+
+            if ready_signature != edit_signature:
+
+                if st.button(
+                    "Prepare download",
+                    key="prepare_form_download",
+                ):
+                    reservation = reserve_usage(
+                        db,
+                        DB_USER,
+                        "form_edit",
+                        False,
+                    )
+
+                    if reservation["allowed"]:
+                        finish_usage(
+                            db,
+                            DB_USER,
+                            reservation["id"],
+                            True,
+                        )
+
+                        st.session_state[
+                            "form_edit_ready_signature"
+                        ] = edit_signature
+
+                        st.rerun()
+
+                    else:
+                        st.error(
+                            "You've reached your 10 saved-form "
+                            "edits for this week."
+                        )
+
+                        st.info(
+                            "Upgrade to Premium for ₹79/month "
+                            "for unlimited saved-form edits."
+                        )
+
+                        go_to_premium("form_show_paywall", paywall, db, DB_USER)
+
+            else:
+                st.success(
+                    "Your saved-form edit is ready."
+                )
+
+                st.download_button(
+                    "Download as image (PNG)",
+                    data=png_data,
+                    file_name="form_with_answers.png",
+                    mime="image/png",
+                    key="saved_form_download",
+                )
 
 
     # ==============================================

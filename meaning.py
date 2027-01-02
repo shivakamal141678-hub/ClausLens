@@ -264,6 +264,30 @@ def explain(word, sentence, lang):
             ),
         )
 
+        usage = getattr(reply, "usage_metadata", None)
+
+        if usage:
+            print("\n========== CLAUSLENS WORD TOKEN USAGE ==========")
+            print("Model:", MODEL)
+            print("Input tokens:", getattr(usage, "prompt_token_count", 0))
+            print("Output tokens:", getattr(usage, "candidates_token_count", 0))
+            print("Total tokens:", getattr(usage, "total_token_count", 0))
+            print("================================================\n")
+        else:
+            print("Word explanation: Gemini usage metadata unavailable.")
+
+        usage = getattr(reply, "usage_metadata", None)
+
+        if usage:
+            print("\n========== CLAUSLENS WORD TOKEN USAGE ==========")
+            print("Model:", MODEL)
+            print("Input tokens:", getattr(usage, "prompt_token_count", 0))
+            print("Output tokens:", getattr(usage, "candidates_token_count", 0))
+            print("Total tokens:", getattr(usage, "total_token_count", 0))
+            print("================================================\n")
+        else:
+            print("Word explanation: Gemini usage metadata unavailable.")
+
         return reply.text
 
     return cached_or_generate(
@@ -340,6 +364,18 @@ def explain_diagram(
                 temperature=0.2,
             ),
         )
+
+        usage = getattr(reply, "usage_metadata", None)
+
+        if usage:
+            print("\n========== CLAUSLENS DIAGRAM TOKEN USAGE ==========")
+            print("Model:", MODEL)
+            print("Input tokens:", getattr(usage, "prompt_token_count", 0))
+            print("Output tokens:", getattr(usage, "candidates_token_count", 0))
+            print("Total tokens:", getattr(usage, "total_token_count", 0))
+            print("===================================================\n")
+        else:
+            print("Diagram explanation: Gemini usage metadata unavailable.")
 
         return reply.text
 
@@ -623,7 +659,7 @@ if email:
 
     if not premium:
         if st.sidebar.button(
-            "Buy Premium – ₹69/month",
+            "Buy Premium – ₹79/month",
             type="primary",
             width="stretch",
             key="wm_buy_premium",

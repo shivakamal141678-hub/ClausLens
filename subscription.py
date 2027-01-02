@@ -1,19 +1,23 @@
-from datetime import date, datetime
-from zoneinfo import ZoneInfo
 
+from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
 import streamlit as st
 
 IST = ZoneInfo("Asia/Kolkata")
 
 FREE_LIMITS = {
     "pdf_edit": 10,
-    "word": 30,
-    "diagram": 2,
+    "form_edit": 10,
+    "form_reuse": 5,
+    "word": 20,
+    "diagram": 3,
 }
 
 PREMIUM_LIMITS = {
-    "pdf_edit": None,  # Unlimited
-    "word": 100,
+    "pdf_edit": None,
+    "form_edit": None,
+    "form_reuse": None,
+    "word": 75,
     "diagram": 6,
 }
 
@@ -56,6 +60,17 @@ def get_limit(feature, premium):
     return limits[feature]
 
 
+def usage_period(feature):
+    today = today_ist()
+
+    if feature in ("pdf_edit", "form_edit", "form_reuse"):
+        # Monday is the start of the PDF editing week.
+        return (today - timedelta(days=today.weekday())).isoformat()
+
+    # Word and diagram limits reset daily.
+    return today.isoformat()
+
+
 def reserve_usage(db, email, feature, premium=False):
     limit = get_limit(feature, premium)
 
@@ -66,7 +81,7 @@ def reserve_usage(db, email, feature, premium=False):
         "reserve_daily_usage",
         {
             "p_user": email,
-            "p_date": today_ist().isoformat(),
+            "p_date": usage_period(feature),
             "p_feature": feature,
             "p_limit": limit,
         },
@@ -104,7 +119,7 @@ def remaining_usage(db, email, feature, premium=False):
         db.table("daily_usage")
         .select("id")
         .eq("user_email", email)
-        .eq("usage_date", today_ist().isoformat())
+        .eq("usage_date", usage_period(feature))
         .eq("feature", feature)
         .eq("status", "used")
         .execute()

@@ -1,5 +1,5 @@
 
-from datetime import timedelta
+import base64
 
 import streamlit as st
 from postgrest.exceptions import APIError
@@ -19,13 +19,61 @@ def paywall(db, email):
         st.info("Payment under review.")
         return
 
-    st.image("qr.png", caption="Scan and pay ₹69", width=250)
+    # UPI payment link
+    upi_link = (
+        "upi://pay?"
+        "pa=bachu.karunakar@ybl"
+        "&pn=BACHCHU%20KARNAKAR"
+        "&am=79.00"
+        "&cu=INR"
+        "&tn=ClausLens%20Premium"
+    )
+
+    st.subheader("Upgrade to ClausLens Premium")
+    st.write("Pay ₹79 for one month of Premium.")
+
+    # Make QR image clickable
+    try:
+        with open("qr.png", "rb") as f:
+            qr_base64 = base64.b64encode(f.read()).decode()
+
+        st.markdown(
+            f"""
+            <a href="{upi_link}"
+               style="display:block;text-align:center;">
+                <img
+                    src="data:image/png;base64,{qr_base64}"
+                    style="
+                        width:250px;
+                        max-width:100%;
+                        cursor:pointer;
+                        border-radius:10px;
+                    "
+                />
+            </a>
+            <p style="text-align:center;">
+                Tap the image to open your UPI payment app.
+            </p>
+            """,
+            unsafe_allow_html=True,
+        )
+
+    except FileNotFoundError:
+        st.error("Payment QR image not found.")
+
+    st.caption("If the payment app does not open, use the QR code with another device.")
+
+    # UTR submission
+    st.divider()
+    st.write("**After completing payment:**")
 
     utr = st.text_input(
-        "Enter the 12-digit UTR after paying"
+        "Enter your 12-digit UTR",
+        max_chars=12,
+        key="premium_payment_utr",
     ).strip()
 
-    if st.button("Submit payment"):
+    if st.button("Submit payment", type="primary"):
         if not (utr.isdigit() and len(utr) == 12):
             st.error("UTR must be 12 digits.")
             return
