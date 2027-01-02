@@ -274,7 +274,33 @@ def replace_one(doc, pno, rect, new, size, fontfile, color, buf, oy, dx=0.0, dy=
                 if w[0] > rect.x1 + 1 and w[1] < oy - 2 < w[3]])
 
     lines, cur, start = [], "", rect.x0
+    # Stop at a table or box border, if one is drawn to the right.
+    mid = (rect.y0 + rect.y1) / 2
+    for d in page.get_drawings():
+        for item in d["items"]:
+            xs = []
+            if item[0] == "l" and abs(item[1].x - item[2].x) < 1:
+                if min(item[1].y, item[2].y) <= mid <= max(item[1].y, item[2].y):
+                    xs = [item[1].x]
+            elif item[0] == "re" and item[1].y0 <= mid <= item[1].y1:
+                xs = [item[1].x0, item[1].x1]
+            for x in xs:
+                if x > rect.x1 - 1:
+                    margin = min(margin, x - 3)
+                    right = min(right, x - 3)
+
+    # Cut words that are wider than a whole line (long text with no spaces).
+    pieces = []
     for word in re.findall(r"\S+\s*", new):
+        while len(word) > 1 and width(word.rstrip()) > margin - left:
+            n = 1
+            while n < len(word) and width(word[:n + 1]) <= min(margin - left, right - rect.x0):
+                n += 1
+            pieces.append(word[:n])
+            word = word[n:]
+        pieces.append(word)
+
+    for word in pieces:
         if width((cur + word).rstrip()) > right - start and (cur or start > left):
             lines.append((start, cur.rstrip()))
             cur, start, right = "", left, margin
