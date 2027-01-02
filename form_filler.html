@@ -16,8 +16,8 @@ textarea{width:100%;box-sizing:border-box;font:16px system-ui;height:56px}
 <p id="msg">Open a form, tap where the text should start, then type.</p>
 <canvas id="view" width="0" height="0"></canvas>
 <footer>
-<textarea id="box" placeholder="Tap the form first, then type here" disabled></textarea>
-<div class="bar"><button id="small">Smaller</button><button id="big">Bigger</button><button id="del">Remove this text</button></div>
+<textarea id="box" autocomplete="off" placeholder="Tap the form first, then type here" disabled></textarea>
+<div class="bar"><button id="small">Smaller</button><button id="big">Bigger</button><button id="del">Delete this text</button><button id="clear">Delete all</button></div>
 </footer>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js"></script>
@@ -26,6 +26,7 @@ const $=id=>document.getElementById(id), view=$('view'), ctx=view.getContext('2d
 const form=document.createElement('canvas'), fctx=form.getContext('2d',{willReadFrequently:true});
 let items=[], active=null, size=24, pixels=null;
 
+$('file').onclick=e=>{e.target.value='';};
 $('file').onchange=async e=>{
   const f=e.target.files[0]; if(!f)return;
   try{
@@ -77,6 +78,10 @@ function layout(t,c){
   }
   return lines;
 }
+const cross=()=>{
+  const r=11*view.width/view.getBoundingClientRect().width;
+  return {r,x:Math.max(r,active.x-r),y:Math.max(r,active.y-active.size/2-r)};
+};
 function draw(cursor=true){
   if(!pixels)return;
   ctx.drawImage(form,0,0);
@@ -91,10 +96,17 @@ function draw(cursor=true){
       ctx.fillRect(t.x+ctx.measureText(lines[i]).width+1,t.y+i*t.size*1.25-t.size/2,2,t.size);
     }
   }
+  if(cursor&&active){
+    const c=cross(), d=c.r*.4;
+    ctx.fillStyle='#dc2626'; ctx.beginPath(); ctx.arc(c.x,c.y,c.r,0,7); ctx.fill();
+    ctx.strokeStyle='#fff'; ctx.lineWidth=c.r*.2; ctx.beginPath();
+    ctx.moveTo(c.x-d,c.y-d); ctx.lineTo(c.x+d,c.y+d); ctx.moveTo(c.x+d,c.y-d); ctx.lineTo(c.x-d,c.y+d); ctx.stroke();
+  }
 }
 view.onclick=e=>{
   const r=view.getBoundingClientRect();
   const x=Math.round((e.clientX-r.left)*view.width/r.width), y=Math.round((e.clientY-r.top)*view.height/r.height);
+  if(active){const c=cross(); if(Math.hypot(x-c.x,y-c.y)<=c.r){$('del').onclick();return;}}
   items=items.filter(t=>t.text);
   active=items.find(t=>{const n=layout(t,ctx).length;return x>=t.x&&x<=border(t.x,t.y,t.size)&&y>=t.y-t.size/2&&y<=t.y+(n-.5)*t.size*1.25;});
   if(!active){active={x,y,size,text:''};items.push(active);}
@@ -105,6 +117,7 @@ function resize(d){if(!active)return;active.size=size=Math.max(8,active.size+d);
 $('small').onclick=()=>resize(-2);
 $('big').onclick=()=>resize(2);
 $('del').onclick=()=>{items=items.filter(t=>t!==active);active=null;box.value='';box.disabled=true;draw();};
+$('clear').onclick=()=>{items=[];active=null;box.value='';box.disabled=true;draw();};
 $('save').onclick=()=>{
   if(!pixels)return;
   draw(false);
