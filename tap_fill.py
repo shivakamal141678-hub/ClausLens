@@ -137,7 +137,7 @@ c.onclick=e=>{
  edit();
 };
 box.onblur=done;
-box.oninput=()=>{box.value=box.value.replace(/\n/g," ");draw();load()};
+box.oninput=()=>{box.value=box.value.replace(/\\n/g," ");draw();load()};
 box.onkeyup=()=>{if(cur)draw()};
 box.onkeydown=e=>{
  if(e.key!=="Enter")return;
