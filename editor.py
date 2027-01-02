@@ -196,12 +196,117 @@ def fit_size(new, start, rect, buf, fontfile):
     return size
 
 
+def exact_plan(doc, page, x, y, text):
+    """Before erasing: how to write text with the very font found at (x, y)."""
+    name = None
+    for b in page.get_text("dict")["blocks"]:
+        for l in b.get("lines", []):
+            for s in l["spans"]:
+                r = pymupdf.Rect(s["bbox"])
+                if r.x0 - 1 <= x <= r.x1 and abs(s["origin"][1] - y) < 2:
+                    name = s["font"]
+    if not name:
+        return None
+    clean = lambda n: re.sub(r"[^a-z0-9]", "", n.split("+")[-1].lower())
+    def same(full):  # MuPDF cuts long names short in text results
+        full = full.split("+")[-1]
+        short = name.split("+")[-1]
+        return clean(full) == clean(short) or (len(short) >= 23 and full.startswith(short))
+    found = [f for f in page.get_fonts() if same(f[3])]
+    if len(found) != 1:
+        return None
+    xref, kind, enc = found[0][0], found[0][2], found[0][5]
+    codes = {}
+    for sp in page.get_texttrace():
+        if clean(sp["font"]) == clean(name):
+            for uni, gid, *_ in sp["chars"]:
+                if gid > 0:
+                    codes[chr(uni)] = "%04X" % gid
+    if kind == "Type0" and enc == "Identity-H":
+        if "/CIDToGIDMap" in doc.xref_object(xref) or any(c not in codes for c in text if c != " "):
+            return None
+        if " " in text and " " not in codes:
+            return None
+        return xref, "".join(codes[c] for c in text)
+    if enc == "WinAnsiEncoding" and all(c in codes or c == " " for c in text):
+        return xref, text.encode("cp1252").hex()
+    return None
+
+def exact_write(doc, page, plan, x, y, size, color):
+    xref, hexcodes = plan
+    res = "X%d" % xref
+    target, path = page.xref, "Resources/Font/" + res
+    kind, val = doc.xref_get_key(page.xref, "Resources")
+    if kind == "xref":
+        target, path = int(val.split()[0]), "Font/" + res
+    kind, val = doc.xref_get_key(target, path.rsplit("/", 1)[0])
+    if kind == "xref":
+        target, path = int(val.split()[0]), res
+    doc.xref_set_key(target, path, "%d 0 R" % xref)
+    page.wrap_contents()
+    p = pymupdf.Point(x, y) * ~page.transformation_matrix
+    data = "q BT /%s %f Tf %f %f %f rg 1 0 0 1 %f %f Tm <%s> Tj ET Q" % (
+        res, size, *color, p.x, p.y, hexcodes)
+    new = doc.get_new_xref()
+    doc.update_object(new, "<<>>")
+    doc.update_stream(new, data.encode())
+    refs = " ".join("%d 0 R" % c for c in page.get_contents() + [new])
+    doc.xref_set_key(page.xref, "Contents", "[%s]" % refs)
+
+
 def replace_one(doc, pno, rect, new, size, fontfile, color, buf, oy, dx=0.0, dy=0.0):
     page = doc[pno]
-    erase(page, rect)
+    exact = globals().get("match", True)
     kw = font_kw(page, buf, fontfile)
-    page.insert_text((rect.x0 + dx, oy + dy), new, fontsize=size, color=color, **kw)
-    return True
+    width = lambda t: text_width(t, size, buf, fontfile)
+
+    # Left edge of the line being edited: wrapped text continues from here.
+    left = rect.x0
+    for b in page.get_text("dict")["blocks"]:
+        for l in b.get("lines", []):
+            r = pymupdf.Rect(l["bbox"])
+            if r.y0 < (rect.y0 + rect.y1) / 2 < r.y1 and r.x0 <= rect.x0 + 1 <= r.x1:
+                left = r.x0
+    words = page.get_text("words")
+    margin = min(page.rect.x1 - 10, max([page.rect.x1 - 36] + [w[2] for w in words]))
+    # Do not run into other text further right on the same row.
+    right = min([margin] + [w[0] - 3 for w in words
+                if w[0] > rect.x1 + 1 and w[1] < oy - 2 < w[3]])
+
+    lines, cur, start = [], "", rect.x0
+    for word in re.findall(r"\S+\s*", new):
+        if width((cur + word).rstrip()) > right - start and (cur or start > left):
+            lines.append((start, cur.rstrip()))
+            cur, start, right = "", left, margin
+        cur += word
+    lines.append((start, cur.rstrip()))
+
+    plans = [exact_plan(doc, page, rect.x0 + 1, oy, t) if exact and t else None
+             for _, t in lines]
+    erase(page, rect)
+
+    step, fits = size * 1.25, True
+    others = [pymupdf.Rect(w[:4]) for w in page.get_text("words")]
+    for k, ((x, t), plan) in enumerate(zip(lines, plans)):
+        y = oy + k * step
+        end = x + width(t)
+        if k:  # is the space below free?
+            area = pymupdf.Rect(x, y - size * 0.7, end, y + size * 0.1)
+            if y > page.rect.y1 - 5 or any(area.intersects(o) for o in others):
+                fits = False
+        if end > page.rect.x1 - 5:
+            fits = False
+        if not t:
+            continue
+        if plan:
+            exact_write(doc, page, plan, x + dx, y + dy, size, color)
+        else:
+            page.insert_text((x + dx, y + dy), t, fontsize=size, color=color, **kw)
+    st.session_state["wrap_box"] = (
+        min(x for x, _ in lines) + dx, oy - size + dy,
+        max(x + width(t) for x, t in lines) + dx,
+        oy + (len(lines) - 1) * step + size * 0.3 + dy)
+    return fits
 
 
 def line_specs(doc, page, new_lines, lines, match, fonts, choice_file):
@@ -471,8 +576,7 @@ if f:
                         st.session_state.size = fit_lines(specs, info["size"], info["size"],
                                                           rects[pick].x1)
                     else:
-                        st.session_state.size = fit_size(new, info["size"], room,
-                                                         buf, fontfile)
+                        st.session_state.size = info["size"]
 
         dx = st.session_state.dx
         dy = st.session_state.dy
@@ -517,6 +621,9 @@ if f:
                 edit = [(r.x0 + dx) / W, (info["oy"] + dy - sz) / H,
                         (r.x0 + dx + w) / W, (info["oy"] + dy + sz * 0.3) / H]
 
+        if edit and not whole:
+            x0, y0, x1, y1 = st.session_state["wrap_box"]
+            edit = [x0 / W, y0 / H, x1 / W, y1 / H]
         click = preview(img=base64.b64encode(png).decode(), boxes=boxes, pick=pick,
                         size=float(st.session_state.size), edit=edit, key="pv", default=None)
         if click and click.get("id") != st.session_state.get("last_click"):
@@ -529,7 +636,7 @@ if f:
    
 
         if not ok:
-            st.warning("Text runs off the page at this size. Pinch the blue box smaller.")
+            st.warning("Not enough free space below. Shorten the text or make it smaller.")
 
         can_enter = bool(rects and new and ok)
 
