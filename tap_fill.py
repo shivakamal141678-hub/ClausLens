@@ -14,10 +14,11 @@ body{margin:0;font-family:sans-serif}
 canvas{display:block;max-width:100%;max-height:700px;touch-action:manipulation}
 #box{position:absolute;display:none;width:2px;height:20px;opacity:0;border:0;padding:0;resize:none;pointer-events:none;font-size:16px}
 #dl{margin-top:8px;width:100%;padding:12px;border:0;border-radius:24px;background:#007bff;color:#fff;font-size:16px}
+#clr{margin-top:8px;width:100%;padding:12px;border:1px solid #ccc;border-radius:24px;background:#fff;color:#000;font-size:16px;cursor:pointer}
 </style>
 <div id="f"><button id="fb">Font: Normal ▾</button><div id="fm"></div></div>
 <div id="w"><canvas id="c"></canvas><textarea id="box" enterkeyhint="enter" autocomplete="off"></textarea></div>
-<button id="dl">Export</button><button id="clr">Clear all</button>
+<button id="dl">Export</button><button id="clr">Clear text</button>
 <script>
 const c=document.getElementById("c"),g=c.getContext("2d"),box=document.getElementById("box");
 const fb=document.getElementById("fb"),fm=document.getElementById("fm");
