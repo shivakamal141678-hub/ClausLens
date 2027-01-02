@@ -61,6 +61,7 @@ def paywall(db, email):
     except FileNotFoundError:
         st.error("Payment QR image not found.")
 
+    st.link_button("Pay ₹79 with UPI", upi_link, type="primary")
     st.caption("If the payment app does not open, use the QR code with another device.")
 
     # UTR submission
