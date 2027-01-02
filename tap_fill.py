@@ -35,6 +35,7 @@ const plain=(px,f)=>f==="sans-serif"?px+"px sans-serif":css(px,f);
 const size=t=>t.s||Math.round(c.width/40);
 const load=()=>document.fonts.load(css(20,font),items.map(t=>t.text).join("")+box.value||"A").then(draw);
 let px=null;
+let on=true;setInterval(()=>{if(cur){on=!on;draw()}},530);
 const dark=(x,y)=>{const i=(y*c.width+x)*4;return px[i]*.3+px[i+1]*.59+px[i+2]*.11<170};
 // is there a horizontal line on row y, starting at x?
 function row(x,y){
@@ -111,7 +112,7 @@ function draw(){
   if(t===cur){
    const at=box.selectionStart;let i=lines.length-1;
    while(i>0&&lines[i].start>at)i--;
-   g.fillStyle="#007bff";
+   g.fillStyle=on?"#007bff":"transparent";
    g.fillRect(t.x+g.measureText(lines[i].text.slice(0,at-lines[i].start)).width,t.cy+i*t.fs*1.2-t.fs/2,2,t.fs);
   }
  }
@@ -124,7 +125,7 @@ function done(){
 }
 function edit(){
  const k=c.width/c.getBoundingClientRect().width;
- box.value=cur.text;
+ on=true;box.value=cur.text;
  Object.assign(box.style,{display:"block",left:cur.x/k+"px",top:cur.y/k+"px"});
  box.focus({preventScroll:true});draw();
 }
@@ -145,7 +146,7 @@ c.onclick=e=>{
  edit();
 };
 box.onblur=done;
-box.oninput=()=>{draw();load()};
+box.oninput=()=>{on=true;draw();load()};
 box.onkeyup=()=>{if(cur)draw()};
 box.onkeydown=e=>{
  if(e.key!=="Enter"||e.shiftKey)return;
